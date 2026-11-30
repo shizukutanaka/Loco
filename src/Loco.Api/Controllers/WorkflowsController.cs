@@ -4,6 +4,7 @@ using Loco.Core.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using System.Collections.Concurrent;
 
 namespace Loco.Api.Controllers;
 
@@ -16,6 +17,8 @@ namespace Loco.Api.Controllers;
 [Produces("application/json")]
 public class WorkflowsController : ControllerBase
 {
+    private static readonly ConcurrentDictionary<string, ExecutionStatusDto> Executions = new();
+
     private readonly IAutomationEngine _engine;
     private readonly IRuleStore _ruleStore;
     private readonly ILogger<WorkflowsController> _logger;
@@ -246,27 +249,36 @@ public class WorkflowsController : ControllerBase
         try
         {
             var executionId = Guid.NewGuid().ToString();
+            var startedAt = DateTime.UtcNow;
 
-            // Dispatch to the real engine. Previously this action returned
-            // "Queued" without calling the engine at all. The engine API is
-            // fire-and-forget (ExecuteFlowAsync returns only success/failure
-            // and there is no execution-tracking store), so the response
-            // remains an acknowledgement; failures of the engine itself
-            // propagate to the caller.
-            await _engine.ExecuteFlowAsync(id, HttpContext?.RequestAborted ?? CancellationToken.None);
+            var succeeded = await _engine.ExecuteFlowAsync(id, HttpContext?.RequestAborted ?? CancellationToken.None);
+            var completedAt = DateTime.UtcNow;
+            var status = succeeded ? "Completed" : "Failed";
+
+            var executionStatus = new ExecutionStatusDto
+            {
+                ExecutionId = executionId,
+                WorkflowId = id,
+                Status = status,
+                StartedAt = startedAt,
+                CompletedAt = completedAt,
+                Progress = 100
+            };
+            Executions[executionId] = executionStatus;
 
             var result = new ExecutionResultDto
             {
                 ExecutionId = executionId,
                 WorkflowId = id,
-                Status = "Queued",
-                StartedAt = DateTime.UtcNow,
-                Progress = 0
+                Status = status,
+                StartedAt = startedAt,
+                CompletedAt = completedAt,
+                Progress = 100
             };
 
-            _logger.LogInformation("Workflow queued for execution: {ExecutionId}", executionId);
+            _logger.LogInformation("Workflow execution finished: {ExecutionId} with status {Status}", executionId, status);
 
-            return Accepted($"/api/v1/executions/{executionId}", result);
+            return Accepted($"/api/v1/workflows/{id}/executions/{executionId}", result);
         }
         catch (Exception ex)
         {
@@ -294,7 +306,9 @@ public class WorkflowsController : ControllerBase
 
         try
         {
-            // In a real implementation, fetch from database
+            if (Executions.TryGetValue(executionId, out var execution) && execution.WorkflowId == id)
+                return Ok(execution);
+
             return NotFound(new { code = "NOT_FOUND", message = $"Execution '{executionId}' not found" });
         }
         catch (Exception ex)
