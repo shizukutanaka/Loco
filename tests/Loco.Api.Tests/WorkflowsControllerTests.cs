@@ -336,6 +336,8 @@ namespace Loco.Api.Tests
                     { "key", "value" }
                 }
             };
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
 
             // Act
             var result = await _controller.ExecuteWorkflow(workflowId, request);
@@ -344,10 +346,12 @@ namespace Loco.Api.Tests
             var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
             Assert.Equal(202, acceptedResult.StatusCode);
 
-            var executionResult = acceptedResult.Value as dynamic;
-            Assert.NotNull(executionResult);
-            Assert.Equal("Queued", executionResult.Status);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            Assert.Equal("Completed", executionResult.Status);
+            Assert.Equal(100, executionResult.Progress);
+            Assert.NotNull(executionResult.CompletedAt);
             Assert.False(string.IsNullOrEmpty(executionResult.ExecutionId));
+            Assert.Equal($"/api/v1/workflows/{workflowId}/executions/{executionResult.ExecutionId}", acceptedResult.Location);
         }
 
         [Fact]
@@ -438,6 +442,89 @@ namespace Loco.Api.Tests
 
             // Assert
             // Should validate workflow ID
+        }
+
+        [Fact]
+        public async Task GetExecutionStatus_AfterSuccessfulExecution_ReturnsRecordedCompletedStatus()
+        {
+            // Arrange
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
+
+            // Act
+            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            var statusResult = await _controller.GetExecutionStatus(workflowId, executionResult.ExecutionId);
+
+            // Assert
+            var okResult = Assert.IsType<OkObjectResult>(statusResult.Result);
+            var executionStatus = Assert.IsType<ExecutionStatusDto>(okResult.Value);
+            Assert.Equal(executionResult.ExecutionId, executionStatus.ExecutionId);
+            Assert.Equal(workflowId, executionStatus.WorkflowId);
+            Assert.Equal(executionResult.Status, executionStatus.Status);
+            Assert.Equal("Completed", executionStatus.Status);
+            Assert.Equal(100, executionStatus.Progress);
+            Assert.NotNull(executionStatus.CompletedAt);
+        }
+
+        [Fact]
+        public async Task GetExecutionStatus_AfterFailedExecution_ReturnsRecordedFailedStatus()
+        {
+            // Arrange
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
+
+            // Act
+            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            var statusResult = await _controller.GetExecutionStatus(workflowId, executionResult.ExecutionId);
+
+            // Assert
+            Assert.Equal("Failed", executionResult.Status);
+            var okResult = Assert.IsType<OkObjectResult>(statusResult.Result);
+            var executionStatus = Assert.IsType<ExecutionStatusDto>(okResult.Value);
+            Assert.Equal("Failed", executionStatus.Status);
+            Assert.Equal(100, executionStatus.Progress);
+            Assert.NotNull(executionStatus.CompletedAt);
+        }
+
+        [Fact]
+        public async Task GetExecutionStatus_WithUnknownExecutionId_ReturnsNotFound()
+        {
+            // Arrange
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            var executionId = Guid.NewGuid().ToString();
+
+            // Act
+            var result = await _controller.GetExecutionStatus(workflowId, executionId);
+
+            // Assert
+            var notFoundResult = Assert.IsType<NotFoundObjectResult>(result.Result);
+            Assert.Equal(404, notFoundResult.StatusCode);
+        }
+
+        [Fact]
+        public async Task GetExecutionStatus_WithDifferentWorkflowId_ReturnsNotFound()
+        {
+            // Arrange
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            var otherWorkflowId = $"workflow-{Guid.NewGuid()}";
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
+            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+
+            // Act
+            var result = await _controller.GetExecutionStatus(otherWorkflowId, executionResult.ExecutionId);
+
+            // Assert
+            var notFoundResult = Assert.IsType<NotFoundObjectResult>(result.Result);
+            Assert.Equal(404, notFoundResult.StatusCode);
         }
 
         #endregion
