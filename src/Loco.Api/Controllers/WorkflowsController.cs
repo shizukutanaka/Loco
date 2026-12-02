@@ -17,6 +17,7 @@ namespace Loco.Api.Controllers;
 [Produces("application/json")]
 public class WorkflowsController : ControllerBase
 {
+    private static readonly ConcurrentDictionary<string, WorkflowDto> Workflows = new();
     private static readonly ConcurrentDictionary<string, ExecutionStatusDto> Executions = new();
 
     private readonly IAutomationEngine _engine;
@@ -57,16 +58,19 @@ public class WorkflowsController : ControllerBase
 
         try
         {
-            // In a real implementation, fetch from database with pagination
-            var workflows = new List<WorkflowDto>();
+            var workflows = Workflows.Values
+                .OrderBy(workflow => workflow.CreatedAt)
+                .ThenBy(workflow => workflow.Id, StringComparer.Ordinal)
+                .ToList();
+            var items = workflows.Skip(skip).Take(take).ToList();
 
             return Ok(new PaginatedResponse<WorkflowDto>
             {
-                Items = workflows,
+                Items = items,
                 Total = workflows.Count,
                 Skip = skip,
                 Take = take,
-                HasMore = false
+                HasMore = (long)skip + items.Count < workflows.Count
             });
         }
         catch (Exception ex)
@@ -96,7 +100,9 @@ public class WorkflowsController : ControllerBase
 
         try
         {
-            // In a real implementation, fetch from database
+            if (Workflows.TryGetValue(id, out var workflow))
+                return Ok(workflow);
+
             return NotFound(new { code = "NOT_FOUND", message = $"Workflow '{id}' not found" });
         }
         catch (Exception ex)
@@ -141,7 +147,6 @@ public class WorkflowsController : ControllerBase
 
         try
         {
-            // In a real implementation, create in database
             var workflow = new WorkflowDto
             {
                 Id = Guid.NewGuid().ToString(),
@@ -150,6 +155,7 @@ public class WorkflowsController : ControllerBase
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
+            Workflows[workflow.Id] = workflow;
 
             _logger.LogInformation("Workflow created: {WorkflowId}", workflow.Id);
 
@@ -185,7 +191,22 @@ public class WorkflowsController : ControllerBase
 
         try
         {
-            // In a real implementation, update in database
+            while (Workflows.TryGetValue(id, out var existingWorkflow))
+            {
+                var updatedWorkflow = new WorkflowDto
+                {
+                    Id = existingWorkflow.Id,
+                    Name = request.Name ?? existingWorkflow.Name,
+                    Description = request.Description,
+                    Steps = existingWorkflow.Steps,
+                    CreatedAt = existingWorkflow.CreatedAt,
+                    UpdatedAt = DateTime.UtcNow
+                };
+
+                if (Workflows.TryUpdate(id, updatedWorkflow, existingWorkflow))
+                    return Ok(updatedWorkflow);
+            }
+
             return NotFound(new { code = "NOT_FOUND", message = $"Workflow '{id}' not found" });
         }
         catch (Exception ex)
@@ -215,7 +236,9 @@ public class WorkflowsController : ControllerBase
 
         try
         {
-            // In a real implementation, delete from database
+            if (Workflows.TryRemove(id, out _))
+                return NoContent();
+
             return NotFound(new { code = "NOT_FOUND", message = $"Workflow '{id}' not found" });
         }
         catch (Exception ex)
