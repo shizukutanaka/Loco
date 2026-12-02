@@ -90,6 +90,26 @@ namespace Loco.Api.Tests
             Assert.True((int)response.Skip >= 0);
         }
 
+        [Fact]
+        public async Task GetWorkflows_AfterCreate_ContainsCreatedWorkflowId()
+        {
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"List Test Workflow {Guid.NewGuid()}"
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Act
+            var result = await _controller.GetWorkflows(0, 100);
+
+            // Assert
+            var okResult = Assert.IsType<OkObjectResult>(result.Result);
+            var response = Assert.IsType<PaginatedResponse<WorkflowDto>>(okResult.Value);
+            Assert.Contains(response.Items, workflow => workflow.Id == createdWorkflow.Id);
+        }
+
         #endregion
 
         #region Get Workflow Tests
@@ -134,6 +154,28 @@ namespace Loco.Api.Tests
             // Assert
             var badRequestResult = Assert.IsType<BadRequestObjectResult>(result.Result);
             Assert.Equal(400, badRequestResult.StatusCode);
+        }
+
+        [Fact]
+        public async Task GetWorkflow_AfterCreate_ReturnsOkWithSameName()
+        {
+            // Arrange
+            var workflowName = $"Get Test Workflow {Guid.NewGuid()}";
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = workflowName
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Act
+            var result = await _controller.GetWorkflow(createdWorkflow.Id);
+
+            // Assert
+            var okResult = Assert.IsType<OkObjectResult>(result.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(okResult.Value);
+            Assert.Equal(createdWorkflow.Id, fetchedWorkflow.Id);
+            Assert.Equal(workflowName, fetchedWorkflow.Name);
         }
 
         #endregion
@@ -273,6 +315,38 @@ namespace Loco.Api.Tests
             Assert.Equal(400, badRequestResult.StatusCode);
         }
 
+        [Fact]
+        public async Task UpdateWorkflow_AfterCreate_ChangesNameInStore()
+        {
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Original Workflow {Guid.NewGuid()}",
+                Description = "Original description"
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+            var updatedName = $"Updated Workflow {Guid.NewGuid()}";
+
+            // Act
+            var updateResult = await _controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Name = updatedName,
+                Description = "Updated description"
+            });
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+
+            // Assert
+            var updateOkResult = Assert.IsType<OkObjectResult>(updateResult.Result);
+            var updatedWorkflow = Assert.IsType<WorkflowDto>(updateOkResult.Value);
+            Assert.Equal(updatedName, updatedWorkflow.Name);
+
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+            Assert.Equal(updatedName, fetchedWorkflow.Name);
+            Assert.Equal("Updated description", fetchedWorkflow.Description);
+        }
+
         #endregion
 
         #region Delete Workflow Tests
@@ -280,16 +354,19 @@ namespace Loco.Api.Tests
         [Fact]
         public async Task DeleteWorkflow_WithValidId_ReturnsNoContent()
         {
-            // Arrange - Mock successful deletion
-            var workflowId = "workflow-1";
-            _mockRuleStore.Setup(x => x.RuleExistsAsync(workflowId))
-                .ReturnsAsync(true);
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Workflow To Delete {Guid.NewGuid()}"
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
 
             // Act
-            var result = await _controller.DeleteWorkflow(workflowId);
+            var result = await _controller.DeleteWorkflow(createdWorkflow.Id);
 
             // Assert
-            Assert.IsType<NotFoundObjectResult>(result); // Currently not implemented
+            Assert.IsType<NoContentResult>(result);
         }
 
         [Fact]
@@ -318,6 +395,27 @@ namespace Loco.Api.Tests
             // Assert
             var badRequestResult = Assert.IsType<BadRequestObjectResult>(result);
             Assert.Equal(400, badRequestResult.StatusCode);
+        }
+
+        [Fact]
+        public async Task GetWorkflow_AfterDelete_ReturnsNotFound()
+        {
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Deleted Workflow {Guid.NewGuid()}"
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+            var deleteResult = await _controller.DeleteWorkflow(createdWorkflow.Id);
+            Assert.IsType<NoContentResult>(deleteResult);
+
+            // Act
+            var result = await _controller.GetWorkflow(createdWorkflow.Id);
+
+            // Assert
+            var notFoundResult = Assert.IsType<NotFoundObjectResult>(result.Result);
+            Assert.Equal(404, notFoundResult.StatusCode);
         }
 
         #endregion
