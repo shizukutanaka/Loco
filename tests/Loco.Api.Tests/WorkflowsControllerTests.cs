@@ -275,6 +275,73 @@ namespace Loco.Api.Tests
             Assert.NotNull(workflow2.Id);
         }
 
+
+        [Fact]
+        public async Task CreateWorkflow_WithSteps_PreservesStepsInResponseAndStore()
+        {
+            // Arrange
+            var request = new CreateWorkflowRequest
+            {
+                Name = $"Steps Workflow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest { Order = 1, Type = "action", ActionName = "fetch-invoice" },
+                    new WorkflowStepRequest { Order = 2, Type = "condition", ActionName = "check-amount" }
+                }
+            };
+
+            // Act
+            var createResult = await _controller.CreateWorkflow(request);
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+
+            // Assert - response DTO keeps the steps
+            Assert.NotNull(createdWorkflow.Steps);
+            Assert.Equal(2, createdWorkflow.Steps.Count);
+            Assert.Equal(1, createdWorkflow.Steps[0].Order);
+            Assert.Equal("action", createdWorkflow.Steps[0].Type);
+            Assert.Equal("fetch-invoice", createdWorkflow.Steps[0].ActionName);
+            Assert.Equal(2, createdWorkflow.Steps[1].Order);
+            Assert.Equal("condition", createdWorkflow.Steps[1].Type);
+            Assert.Equal("check-amount", createdWorkflow.Steps[1].ActionName);
+            Assert.All(createdWorkflow.Steps, step => Assert.False(string.IsNullOrEmpty(step.Id)));
+
+            // Assert - the stored workflow returned by GET keeps the same steps
+            Assert.NotNull(fetchedWorkflow.Steps);
+            Assert.Equal(2, fetchedWorkflow.Steps.Count);
+            Assert.Equal(1, fetchedWorkflow.Steps[0].Order);
+            Assert.Equal("action", fetchedWorkflow.Steps[0].Type);
+            Assert.Equal("fetch-invoice", fetchedWorkflow.Steps[0].ActionName);
+            Assert.Equal(2, fetchedWorkflow.Steps[1].Order);
+            Assert.Equal("condition", fetchedWorkflow.Steps[1].Type);
+            Assert.Equal("check-amount", fetchedWorkflow.Steps[1].ActionName);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithoutSteps_ReturnsNullSteps()
+        {
+            // Arrange
+            var request = new CreateWorkflowRequest
+            {
+                Name = $"No Steps Workflow {Guid.NewGuid()}"
+            };
+
+            // Act
+            var createResult = await _controller.CreateWorkflow(request);
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+
+            // Assert
+            Assert.Null(createdWorkflow.Steps);
+            Assert.Null(fetchedWorkflow.Steps);
+        }
+
         #endregion
 
         #region Update Workflow Tests
@@ -345,6 +412,89 @@ namespace Loco.Api.Tests
             var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
             Assert.Equal(updatedName, fetchedWorkflow.Name);
             Assert.Equal("Updated description", fetchedWorkflow.Description);
+        }
+
+
+        [Fact]
+        public async Task UpdateWorkflow_WithSteps_ReplacesSteps()
+        {
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Update Steps Workflow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest { Order = 1, Type = "action", ActionName = "original-step" }
+                }
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Act
+            var updateResult = await _controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest { Order = 1, Type = "action", ActionName = "new-first" },
+                    new WorkflowStepRequest { Order = 2, Type = "trigger", ActionName = "new-second" }
+                }
+            });
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+
+            // Assert
+            var updateOkResult = Assert.IsType<OkObjectResult>(updateResult.Result);
+            var updatedWorkflow = Assert.IsType<WorkflowDto>(updateOkResult.Value);
+            Assert.NotNull(updatedWorkflow.Steps);
+            Assert.Equal(2, updatedWorkflow.Steps.Count);
+            Assert.Equal("new-first", updatedWorkflow.Steps[0].ActionName);
+            Assert.Equal("trigger", updatedWorkflow.Steps[1].Type);
+
+            Assert.NotNull(fetchedWorkflow.Steps);
+            Assert.Equal(2, fetchedWorkflow.Steps.Count);
+            Assert.Equal(1, fetchedWorkflow.Steps[0].Order);
+            Assert.Equal("new-first", fetchedWorkflow.Steps[0].ActionName);
+            Assert.Equal(2, fetchedWorkflow.Steps[1].Order);
+            Assert.Equal("new-second", fetchedWorkflow.Steps[1].ActionName);
+        }
+
+        [Fact]
+        public async Task UpdateWorkflow_WithoutSteps_PreservesExistingSteps()
+        {
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Keep Steps Workflow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest { Order = 1, Type = "action", ActionName = "keep-me" }
+                }
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Act
+            var updateResult = await _controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Name = $"Renamed Workflow {Guid.NewGuid()}"
+            });
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+
+            // Assert
+            var updateOkResult = Assert.IsType<OkObjectResult>(updateResult.Result);
+            var updatedWorkflow = Assert.IsType<WorkflowDto>(updateOkResult.Value);
+            Assert.NotNull(updatedWorkflow.Steps);
+            Assert.Single(updatedWorkflow.Steps);
+            Assert.Equal("keep-me", updatedWorkflow.Steps[0].ActionName);
+
+            Assert.NotNull(fetchedWorkflow.Steps);
+            Assert.Single(fetchedWorkflow.Steps);
+            Assert.Equal(1, fetchedWorkflow.Steps[0].Order);
+            Assert.Equal("action", fetchedWorkflow.Steps[0].Type);
+            Assert.Equal("keep-me", fetchedWorkflow.Steps[0].ActionName);
         }
 
         #endregion

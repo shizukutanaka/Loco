@@ -152,6 +152,7 @@ public class WorkflowsController : ControllerBase
                 Id = Guid.NewGuid().ToString(),
                 Name = request.Name,
                 Description = request.Description,
+                Steps = MapSteps(request.Steps),
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
@@ -198,7 +199,7 @@ public class WorkflowsController : ControllerBase
                     Id = existingWorkflow.Id,
                     Name = request.Name ?? existingWorkflow.Name,
                     Description = request.Description,
-                    Steps = existingWorkflow.Steps,
+                    Steps = request.Steps != null ? MapSteps(request.Steps) : existingWorkflow.Steps,
                     CreatedAt = existingWorkflow.CreatedAt,
                     UpdatedAt = DateTime.UtcNow
                 };
@@ -339,6 +340,17 @@ public class WorkflowsController : ControllerBase
             _logger.LogError(ex, "Error retrieving execution status");
             throw;
         }
+    }
+
+    private static List<WorkflowStepDto>? MapSteps(List<WorkflowStepRequest>? steps)
+    {
+        return steps?.Select(step => new WorkflowStepDto
+        {
+            Id = Guid.NewGuid().ToString(),
+            Order = step.Order,
+            Type = step.Type,
+            ActionName = step.ActionName
+        }).ToList();
     }
 }
 
