@@ -164,11 +164,14 @@ jobs:
 
     steps:
     - name: Send notification
+      env:
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+        RELEASE_BODY: ${{ github.event.release.body }}
       run: |
-        echo "🚀 Loco Automation Platform v${{ github.event.release.tag_name }} has been released!"
+        echo "🚀 Loco Automation Platform v${RELEASE_TAG} has been released!"
         echo "📦 Available on:"
-        echo "  - GitHub Releases: https://github.com/${{ github.repository }}/releases/tag/${{ github.event.release.tag_name }}"
-        echo "  - Docker Hub: locoautomation/loco:${{ github.event.release.tag_name }}"
+        echo "  - GitHub Releases: https://github.com/${{ github.repository }}/releases/tag/${RELEASE_TAG}"
+        echo "  - Docker Hub: locoautomation/loco:${RELEASE_TAG}"
         echo ""
         echo "📊 Release Summary:"
-        echo "${{ github.event.release.body }}"
+        echo "${RELEASE_BODY}"
