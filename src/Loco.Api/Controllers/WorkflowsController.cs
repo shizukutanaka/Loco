@@ -349,7 +349,8 @@ public class WorkflowsController : ControllerBase
             Id = Guid.NewGuid().ToString(),
             Order = step.Order,
             Type = step.Type,
-            ActionName = step.ActionName
+            ActionName = step.ActionName,
+            Configuration = step.Configuration
         }).ToList();
     }
 }
@@ -399,6 +400,7 @@ public class WorkflowStepDto
     public int Order { get; set; }
     public string Type { get; set; } = "";
     public string ActionName { get; set; } = "";
+    public Dictionary<string, object>? Configuration { get; set; }
 }
 
 public class ExecutionResultDto
