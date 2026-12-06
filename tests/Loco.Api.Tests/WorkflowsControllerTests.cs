@@ -321,6 +321,76 @@ namespace Loco.Api.Tests
         }
 
         [Fact]
+        public async Task CreateWorkflow_WithStepConfiguration_PreservesConfiguration()
+        {
+            // Arrange
+            var configuration = new Dictionary<string, object>
+            {
+                ["endpoint"] = "https://example.test/hooks/invoice",
+                ["retryCount"] = 3,
+                ["enabled"] = true
+            };
+            var request = new CreateWorkflowRequest
+            {
+                Name = $"Configuration Workflow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest
+                    {
+                        Order = 1,
+                        Type = "action",
+                        ActionName = "send-webhook",
+                        Configuration = configuration
+                    }
+                }
+            };
+
+            // Act
+            var createResult = await _controller.CreateWorkflow(request);
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Assert
+            Assert.NotNull(createdWorkflow.Steps);
+            var step = Assert.Single(createdWorkflow.Steps);
+            Assert.NotNull(step.Configuration);
+            Assert.Equal(3, step.Configuration.Count);
+            Assert.Equal("https://example.test/hooks/invoice", step.Configuration["endpoint"]);
+            Assert.Equal(3, step.Configuration["retryCount"]);
+            Assert.Equal(true, step.Configuration["enabled"]);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithNullStepConfiguration_ReturnsNullConfiguration()
+        {
+            // Arrange
+            var request = new CreateWorkflowRequest
+            {
+                Name = $"Null Configuration Workflow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest
+                    {
+                        Order = 1,
+                        Type = "action",
+                        ActionName = "no-configuration",
+                        Configuration = null
+                    }
+                }
+            };
+
+            // Act
+            var createResult = await _controller.CreateWorkflow(request);
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Assert
+            Assert.NotNull(createdWorkflow.Steps);
+            var step = Assert.Single(createdWorkflow.Steps);
+            Assert.Null(step.Configuration);
+        }
+
+        [Fact]
         public async Task CreateWorkflow_WithoutSteps_ReturnsNullSteps()
         {
             // Arrange
@@ -457,6 +527,60 @@ namespace Loco.Api.Tests
             Assert.Equal("new-first", fetchedWorkflow.Steps[0].ActionName);
             Assert.Equal(2, fetchedWorkflow.Steps[1].Order);
             Assert.Equal("new-second", fetchedWorkflow.Steps[1].ActionName);
+        }
+
+        [Fact]
+        public async Task UpdateWorkflow_WithStepConfiguration_PreservesConfiguration()
+        {
+            // Arrange
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Update Configuration Workflow {Guid.NewGuid()}"
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+            var configuration = new Dictionary<string, object>
+            {
+                ["endpoint"] = "https://example.test/hooks/updated",
+                ["retryCount"] = 5,
+                ["enabled"] = false
+            };
+
+            // Act
+            var updateResult = await _controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest
+                    {
+                        Order = 1,
+                        Type = "action",
+                        ActionName = "updated-webhook",
+                        Configuration = configuration
+                    }
+                }
+            });
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+
+            // Assert
+            var updateOkResult = Assert.IsType<OkObjectResult>(updateResult.Result);
+            var updatedWorkflow = Assert.IsType<WorkflowDto>(updateOkResult.Value);
+            Assert.NotNull(updatedWorkflow.Steps);
+            var updatedStep = Assert.Single(updatedWorkflow.Steps);
+            Assert.NotNull(updatedStep.Configuration);
+            Assert.Equal(3, updatedStep.Configuration.Count);
+            Assert.Equal("https://example.test/hooks/updated", updatedStep.Configuration["endpoint"]);
+            Assert.Equal(5, updatedStep.Configuration["retryCount"]);
+            Assert.Equal(false, updatedStep.Configuration["enabled"]);
+
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+            Assert.NotNull(fetchedWorkflow.Steps);
+            var fetchedStep = Assert.Single(fetchedWorkflow.Steps);
+            Assert.NotNull(fetchedStep.Configuration);
+            Assert.Equal("https://example.test/hooks/updated", fetchedStep.Configuration["endpoint"]);
+            Assert.Equal(5, fetchedStep.Configuration["retryCount"]);
+            Assert.Equal(false, fetchedStep.Configuration["enabled"]);
         }
 
         [Fact]
