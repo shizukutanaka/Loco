@@ -198,7 +198,7 @@ public class WorkflowsController : ControllerBase
                 {
                     Id = existingWorkflow.Id,
                     Name = request.Name ?? existingWorkflow.Name,
-                    Description = request.Description,
+                    Description = request.Description ?? existingWorkflow.Description,
                     Steps = request.Steps != null ? MapSteps(request.Steps) : existingWorkflow.Steps,
                     CreatedAt = existingWorkflow.CreatedAt,
                     UpdatedAt = DateTime.UtcNow
