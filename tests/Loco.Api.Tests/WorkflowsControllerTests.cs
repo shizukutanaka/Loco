@@ -621,6 +621,36 @@ namespace Loco.Api.Tests
             Assert.Equal("keep-me", fetchedWorkflow.Steps[0].ActionName);
         }
 
+        [Fact]
+        public async Task UpdateWorkflow_WithoutDescription_PreservesExistingDescription()
+        {
+            // Arrange
+            var originalDescription = $"Original description {Guid.NewGuid()}";
+            var createResult = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Keep Description Workflow {Guid.NewGuid()}",
+                Description = originalDescription
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            var createdWorkflow = Assert.IsType<WorkflowDto>(createdResult.Value);
+
+            // Act
+            var updateResult = await _controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Name = $"Renamed Workflow {Guid.NewGuid()}"
+            });
+            var getResult = await _controller.GetWorkflow(createdWorkflow.Id);
+
+            // Assert
+            var updateOkResult = Assert.IsType<OkObjectResult>(updateResult.Result);
+            var updatedWorkflow = Assert.IsType<WorkflowDto>(updateOkResult.Value);
+            Assert.Equal(originalDescription, updatedWorkflow.Description);
+
+            var getOkResult = Assert.IsType<OkObjectResult>(getResult.Result);
+            var fetchedWorkflow = Assert.IsType<WorkflowDto>(getOkResult.Value);
+            Assert.Equal(originalDescription, fetchedWorkflow.Description);
+        }
+
         #endregion
 
         #region Delete Workflow Tests
