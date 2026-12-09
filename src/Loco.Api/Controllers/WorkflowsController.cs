@@ -153,6 +153,16 @@ public class WorkflowsController : ControllerBase
                 TraceId = HttpContext?.TraceIdentifier ?? string.Empty
             });
 
+        var stepErrors = ValidateRetryConfiguration(request.Steps);
+        if (stepErrors.Count > 0)
+            return BadRequest(new ApiErrorResponse
+            {
+                Code = "VALIDATION_FAILED",
+                Message = "Validation failed",
+                Errors = stepErrors,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty
+            });
+
         try
         {
             var workflow = new WorkflowDto
@@ -198,6 +208,21 @@ public class WorkflowsController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(id))
             return BadRequest(new { message = "Workflow ID is required" });
+
+        // Steps are only replaced when supplied; validate the replacement
+        // the same way CreateWorkflow validates new steps.
+        if (request.Steps != null)
+        {
+            var stepErrors = ValidateRetryConfiguration(request.Steps);
+            if (stepErrors.Count > 0)
+                return BadRequest(new ApiErrorResponse
+                {
+                    Code = "VALIDATION_FAILED",
+                    Message = "Validation failed",
+                    Errors = stepErrors,
+                    TraceId = HttpContext?.TraceIdentifier ?? string.Empty
+                });
+        }
 
         try
         {
@@ -429,7 +454,16 @@ public class WorkflowsController : ControllerBase
                     Path = ConfigurationString(step, "path"),
                     Source = ConfigurationString(step, "source"),
                     Destination = ConfigurationString(step, "destination"),
-                    SaveOutput = ConfigurationString(step, "saveOutput")
+                    SaveOutput = ConfigurationString(step, "saveOutput"),
+                    // Retry/timeout are part of the step definition the
+                    // loader consumes (WorkflowStep.RetryCount etc.); without
+                    // this mapping the values an API caller sets in the step
+                    // configuration were silently dropped and the step ran
+                    // with no retry and no timeout, unlike the same step in
+                    // a workflow file.
+                    RetryCount = ConfigurationInt32(step, "retryCount"),
+                    RetryDelay = ConfigurationString(step, "retryDelay"),
+                    TimeoutSeconds = ConfigurationInt32(step, "timeoutSeconds")
                 })
                 .ToList()
         };
@@ -437,13 +471,18 @@ public class WorkflowsController : ControllerBase
 
     private static string? ConfigurationString(WorkflowStepDto step, string key)
     {
+        return ConfigurationString(step.Configuration, key);
+    }
+
+    private static string? ConfigurationString(Dictionary<string, object>? configuration, string key)
+    {
         // Step configuration values arrive as JSON values at runtime, so a
         // string field may be a string, a JsonElement, or another primitive
         // supplied directly by a test/SDK caller.
-        if (step.Configuration is null)
+        if (configuration is null)
             return null;
 
-        foreach (var pair in step.Configuration)
+        foreach (var pair in configuration)
         {
             if (!string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -459,6 +498,132 @@ public class WorkflowsController : ControllerBase
         }
 
         return null;
+    }
+
+    private enum ConfigurationInt32State
+    {
+        Absent,
+        Parsed,
+        Invalid
+    }
+
+    /// <summary>
+    /// Reads an integer step-configuration value in every shape it can
+    /// arrive in (CLR primitives from direct callers, strings, and
+    /// JsonElement values from JSON binding). A key that is missing or has
+    /// a null value is Absent; a present value that is not an integer is
+    /// Invalid, so callers can distinguish "not configured" from
+    /// "configured wrong" instead of silently dropping both.
+    /// </summary>
+    private static ConfigurationInt32State GetConfigurationInt32(
+        Dictionary<string, object>? configuration, string key, out int value)
+    {
+        value = 0;
+        if (configuration is null)
+            return ConfigurationInt32State.Absent;
+
+        foreach (var pair in configuration)
+        {
+            if (!string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            return pair.Value switch
+            {
+                null => ConfigurationInt32State.Absent,
+                int number => Parsed(number, out value),
+                long number when number is >= int.MinValue and <= int.MaxValue
+                    => Parsed((int)number, out value),
+                double number when number == Math.Truncate(number) && number is >= int.MinValue and <= int.MaxValue
+                    => Parsed((int)number, out value),
+                string text => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
+                    ? ConfigurationInt32State.Parsed
+                    : ConfigurationInt32State.Invalid,
+                JsonElement element when element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var jsonNumber)
+                    => Parsed(jsonNumber, out value),
+                JsonElement element when element.ValueKind == JsonValueKind.String
+                    => int.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
+                        ? ConfigurationInt32State.Parsed
+                        : ConfigurationInt32State.Invalid,
+                _ => ConfigurationInt32State.Invalid
+            };
+        }
+
+        return ConfigurationInt32State.Absent;
+
+        static ConfigurationInt32State Parsed(int parsed, out int value)
+        {
+            value = parsed;
+            return ConfigurationInt32State.Parsed;
+        }
+    }
+
+    private static int? ConfigurationInt32(WorkflowStepDto step, string key)
+    {
+        // Unparsable values map to null here; they cannot reach this point
+        // from the API write path because CreateWorkflow/UpdateWorkflow
+        // reject them at the entry point (ValidateRetryConfiguration).
+        return GetConfigurationInt32(step.Configuration, key, out var value) == ConfigurationInt32State.Parsed
+            ? value
+            : null;
+    }
+
+    /// <summary>
+    /// Entry-point validation for the retry/timeout step configuration,
+    /// mirroring the error-level rules MainWorkflowValidator applies to
+    /// workflow files (retry count cannot be negative, timeout must be
+    /// positive, retry delay must be a time span). The live request DTOs
+    /// carry no data-annotation attributes for the framework to apply —
+    /// the only annotated DTOs sit in files excluded from compilation —
+    /// so, like the workflow-name check above, validation is done by hand
+    /// at the controller entry. Without it, an invalid value would only
+    /// surface at registration time (loader validation), after the write
+    /// already returned success, and the workflow would lose its engine
+    /// registration with the reason visible only in a log line.
+    /// </summary>
+    private static Dictionary<string, string[]> ValidateRetryConfiguration(List<WorkflowStepRequest>? steps)
+    {
+        var errors = new Dictionary<string, List<string>>();
+
+        if (steps != null)
+        {
+            for (var i = 0; i < steps.Count; i++)
+            {
+                var configuration = steps[i].Configuration;
+
+                switch (GetConfigurationInt32(configuration, "retryCount", out var retryCount))
+                {
+                    case ConfigurationInt32State.Invalid:
+                        AddError(errors, $"Steps[{i}].retryCount", "RetryCount must be an integer");
+                        break;
+                    case ConfigurationInt32State.Parsed when retryCount < 0:
+                        AddError(errors, $"Steps[{i}].retryCount", "RetryCount cannot be negative");
+                        break;
+                }
+
+                switch (GetConfigurationInt32(configuration, "timeoutSeconds", out var timeoutSeconds))
+                {
+                    case ConfigurationInt32State.Invalid:
+                        AddError(errors, $"Steps[{i}].timeoutSeconds", "TimeoutSeconds must be an integer");
+                        break;
+                    case ConfigurationInt32State.Parsed when timeoutSeconds <= 0:
+                        AddError(errors, $"Steps[{i}].timeoutSeconds", "TimeoutSeconds must be positive");
+                        break;
+                }
+
+                var retryDelay = ConfigurationString(configuration, "retryDelay");
+                if (!string.IsNullOrWhiteSpace(retryDelay) && !TimeSpan.TryParse(retryDelay, CultureInfo.InvariantCulture, out _))
+                    AddError(errors, $"Steps[{i}].retryDelay", $"Invalid RetryDelay format: {retryDelay}");
+            }
+        }
+
+        return errors.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+
+        static void AddError(Dictionary<string, List<string>> errors, string key, string message)
+        {
+            if (!errors.TryGetValue(key, out var list))
+                errors[key] = list = new List<string>();
+            list.Add(message);
+        }
     }
 
     private async Task RunExecutionInBackgroundAsync(
