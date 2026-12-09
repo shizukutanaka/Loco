@@ -1,12 +1,16 @@
 using Loco.Api.Controllers;
+using Loco.Api.Middleware;
 using Loco.Core;
 using Loco.Core.Interfaces;
 using Loco.Core.Models;
+using Loco.Core.Workflows;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Moq;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -1093,6 +1097,335 @@ namespace Loco.Api.Tests
 
             Assert.NotNull(finalStatus);
             Assert.Equal("Completed", finalStatus!.Status);
+        }
+
+        #endregion
+
+        #region Retry/Timeout Configuration Tests
+
+        // The step configuration keys retryCount / retryDelay /
+        // timeoutSeconds are part of the workflow-file format: the loader
+        // turns them into a RetryableAction around the step. Through the
+        // API they used to be silently dropped by the DTO -> definition
+        // conversion, so an API caller who set them got no retry and no
+        // timeout with no signal. These tests pin the mapping (the flow
+        // handed to the engine) and the behavior (a real engine run).
+
+        private async Task<SimpleFlow> CreateAndCaptureFlowAsync(Dictionary<string, object> configuration)
+        {
+            IFlow? captured = null;
+            _mockEngine.Setup(x => x.AddFlow(It.IsAny<IFlow>()))
+                .Callback<IFlow>(flow => captured = flow);
+
+            var result = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Retry Mapping {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new()
+                    {
+                        Order = 1,
+                        Type = "log",
+                        ActionName = "say",
+                        Configuration = configuration
+                    }
+                }
+            });
+
+            Assert.IsType<CreatedAtActionResult>(result.Result);
+            return Assert.IsType<SimpleFlow>(captured);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithRetryAndTimeoutConfiguration_RegistersRetryableAction()
+        {
+            var flow = await CreateAndCaptureFlowAsync(new Dictionary<string, object>
+            {
+                ["message"] = "hello",
+                ["retryCount"] = 2,
+                ["retryDelay"] = "00:00:01",
+                ["timeoutSeconds"] = 30
+            });
+
+            Assert.IsType<RetryableAction>(Assert.Single(flow.Actions));
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithJsonRetryConfiguration_RegistersRetryableAction()
+        {
+            // Values that arrive through real JSON binding are JsonElements.
+            using var document = JsonDocument.Parse("{\"retryCount\": 3, \"timeoutSeconds\": 5}");
+            var flow = await CreateAndCaptureFlowAsync(new Dictionary<string, object>
+            {
+                ["message"] = "hello",
+                ["retryCount"] = document.RootElement.GetProperty("retryCount"),
+                ["timeoutSeconds"] = document.RootElement.GetProperty("timeoutSeconds")
+            });
+
+            Assert.IsType<RetryableAction>(Assert.Single(flow.Actions));
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithStringRetryConfiguration_RegistersRetryableAction()
+        {
+            var flow = await CreateAndCaptureFlowAsync(new Dictionary<string, object>
+            {
+                ["message"] = "hello",
+                ["retryCount"] = "2",
+                ["timeoutSeconds"] = "5"
+            });
+
+            Assert.IsType<RetryableAction>(Assert.Single(flow.Actions));
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithTimeoutConfiguration_ExecutionTimesOut()
+        {
+            // Arrange
+            using var engine = new SimpleLightEngine();
+            await engine.StartAsync();
+            var controller = CreateRealEngineController(engine);
+            var createResult = await controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Timeout Flow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new()
+                    {
+                        Order = 1,
+                        Type = "delay",
+                        ActionName = "wait",
+                        Configuration = new Dictionary<string, object>
+                        {
+                            ["duration"] = "00:00:03",
+                            ["timeoutSeconds"] = 1
+                        }
+                    }
+                }
+            });
+            var createdWorkflow = Assert.IsType<WorkflowDto>(
+                Assert.IsType<CreatedAtActionResult>(createResult.Result).Value);
+
+            // Act
+            var stopwatch = Stopwatch.StartNew();
+            var status = await ExecuteSyncStatusAsync(controller, createdWorkflow.Id);
+            stopwatch.Stop();
+
+            // Assert - The 3s delay is cut off by the 1s step timeout
+            // instead of running to completion.
+            Assert.Equal("Failed", status);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(2500),
+                $"expected the timeout to cut the step off, took {stopwatch.Elapsed}");
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithRetryConfiguration_RetriesFailingStep()
+        {
+            // Arrange - A file step whose source never exists fails on every
+            // attempt; retryCount = 2 with a 0.2s base delay means the two
+            // backoff waits alone take 0.2s + 0.4s = 0.6s.
+            using var engine = new SimpleLightEngine();
+            await engine.StartAsync();
+            var controller = CreateRealEngineController(engine);
+            var createResult = await controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Retry Flow {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new()
+                    {
+                        Order = 1,
+                        Type = "file",
+                        ActionName = "copy",
+                        Configuration = new Dictionary<string, object>
+                        {
+                            ["source"] = "/nonexistent/definitely-missing.bin",
+                            ["destination"] = "/tmp/loco-retry-test-out.bin",
+                            ["retryCount"] = 2,
+                            ["retryDelay"] = "00:00:00.2"
+                        }
+                    }
+                }
+            });
+            var createdWorkflow = Assert.IsType<WorkflowDto>(
+                Assert.IsType<CreatedAtActionResult>(createResult.Result).Value);
+
+            // Act
+            var stopwatch = Stopwatch.StartNew();
+            var status = await ExecuteSyncStatusAsync(controller, createdWorkflow.Id);
+            stopwatch.Stop();
+
+            // Assert - The step still fails, but only after the retries:
+            // without the mapping the run finished in a few milliseconds.
+            Assert.Equal("Failed", status);
+            Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(400),
+                $"expected retry backoff to take at least 0.4s, took {stopwatch.Elapsed}");
+        }
+
+        private static async Task<ApiErrorResponse> CreateWithStepConfigurationAsync(
+            WorkflowsController controller, Dictionary<string, object> configuration)
+        {
+            var result = await controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Validation {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new()
+                    {
+                        Order = 1,
+                        Type = "log",
+                        ActionName = "say",
+                        Configuration = configuration
+                    }
+                }
+            });
+            var badRequest = Assert.IsType<BadRequestObjectResult>(result.Result);
+            Assert.Equal(400, badRequest.StatusCode);
+            var error = Assert.IsType<ApiErrorResponse>(badRequest.Value);
+            Assert.Equal("VALIDATION_FAILED", error.Code);
+            return error;
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithNegativeRetryCount_ReturnsBadRequest()
+        {
+            var error = await CreateWithStepConfigurationAsync(_controller, new Dictionary<string, object>
+            {
+                ["message"] = "hi",
+                ["retryCount"] = -1
+            });
+
+            Assert.True(error.Errors.TryGetValue("Steps[0].retryCount", out var messages));
+            Assert.Contains("RetryCount cannot be negative", messages);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithZeroTimeout_ReturnsBadRequest()
+        {
+            var error = await CreateWithStepConfigurationAsync(_controller, new Dictionary<string, object>
+            {
+                ["message"] = "hi",
+                ["timeoutSeconds"] = 0
+            });
+
+            Assert.True(error.Errors.TryGetValue("Steps[0].timeoutSeconds", out var messages));
+            Assert.Contains("TimeoutSeconds must be positive", messages);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithNonIntegerRetryCount_ReturnsBadRequest()
+        {
+            var error = await CreateWithStepConfigurationAsync(_controller, new Dictionary<string, object>
+            {
+                ["message"] = "hi",
+                ["retryCount"] = "abc"
+            });
+
+            Assert.True(error.Errors.TryGetValue("Steps[0].retryCount", out var messages));
+            Assert.Contains("RetryCount must be an integer", messages);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithInvalidRetryDelay_ReturnsBadRequest()
+        {
+            var error = await CreateWithStepConfigurationAsync(_controller, new Dictionary<string, object>
+            {
+                ["message"] = "hi",
+                ["retryCount"] = 1,
+                ["retryDelay"] = "soon"
+            });
+
+            Assert.True(error.Errors.TryGetValue("Steps[0].retryDelay", out var messages));
+            Assert.Contains("Invalid RetryDelay format: soon", messages);
+        }
+
+        [Fact]
+        public async Task UpdateWorkflow_WithNegativeRetryCount_ReturnsBadRequest()
+        {
+            // Arrange
+            var createdWorkflow = await CreateWithLogStepAsync(_controller, $"Update Validation {Guid.NewGuid()}");
+
+            // Act
+            var result = await _controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new()
+                    {
+                        Order = 1,
+                        Type = "log",
+                        ActionName = "say",
+                        Configuration = new Dictionary<string, object>
+                        {
+                            ["message"] = "hi",
+                            ["retryCount"] = -2
+                        }
+                    }
+                }
+            });
+
+            // Assert
+            var badRequest = Assert.IsType<BadRequestObjectResult>(result.Result);
+            Assert.Equal(400, badRequest.StatusCode);
+            var error = Assert.IsType<ApiErrorResponse>(badRequest.Value);
+            Assert.Equal("VALIDATION_FAILED", error.Code);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithBoundaryRetryConfiguration_ReturnsCreated()
+        {
+            // The loader validator only warns above retryCount 10 /
+            // timeout 3600s; the error boundary itself (0 retries, a 1h
+            // timeout, a valid delay) must be accepted.
+            var result = await _controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = $"Boundary {Guid.NewGuid()}",
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new()
+                    {
+                        Order = 1,
+                        Type = "log",
+                        ActionName = "say",
+                        Configuration = new Dictionary<string, object>
+                        {
+                            ["message"] = "hi",
+                            ["retryCount"] = 0,
+                            ["retryDelay"] = "00:00:02",
+                            ["timeoutSeconds"] = 3600
+                        }
+                    }
+                }
+            });
+
+            Assert.IsType<CreatedAtActionResult>(result.Result);
+        }
+
+        [Fact]
+        public async Task ExecuteWorkflow_WithEmptyStringParameterKey_ForwardsParameters()
+        {
+            // Measured behavior, pinned deliberately: an empty parameter
+            // key is inert (the variable pattern ${...} requires at least
+            // one character, and the engine seeds parameters into a plain
+            // dictionary), so the execute path forwards parameters as
+            // supplied instead of inventing a restriction.
+            var workflowId = "workflow-1";
+            var request = new ExecuteWorkflowRequest
+            {
+                Parameters = new Dictionary<string, object> { [""] = "x" },
+                AsyncExecution = false
+            };
+            IReadOnlyDictionary<string, object?>? capturedParameters = null;
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .Callback<string, IReadOnlyDictionary<string, object?>?, CancellationToken>(
+                    (_, parameters, _) => capturedParameters = parameters)
+                .ReturnsAsync(true);
+
+            var result = await _controller.ExecuteWorkflow(workflowId, request);
+
+            Assert.IsType<AcceptedResult>(result.Result);
+            Assert.NotNull(capturedParameters);
+            Assert.Equal("x", capturedParameters![""]);
         }
 
         #endregion
