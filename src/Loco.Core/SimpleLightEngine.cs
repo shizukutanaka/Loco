@@ -134,6 +134,22 @@ namespace Loco.Core
             }
         }
 
+        public bool RemoveFlow(string flowId)
+        {
+            if (string.IsNullOrEmpty(flowId))
+            {
+                return false;
+            }
+
+            var removed = _flows.TryRemove(flowId, out _);
+            if (removed)
+            {
+                _status.FlowCount = _flows.Count;
+                _logger?.LogInformation("Flow removed: {FlowId}", flowId);
+            }
+            return removed;
+        }
+
         public async Task<bool> IsHealthyAsync()
         {
             await Task.CompletedTask;

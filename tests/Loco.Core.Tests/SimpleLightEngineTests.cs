@@ -201,6 +201,36 @@ public class SimpleLightEngineTests : IDisposable
         status.FlowCount.Should().BeGreaterThanOrEqualTo(0);
     }
 
+    [Fact]
+    public async Task RemoveFlow_RemovesRegisteredFlow()
+    {
+        // Arrange
+        await _engine.StartAsync();
+        var flow = new SimpleFlow("Test Flow", "Test Description", "remove-flow");
+        _engine.AddFlow(flow);
+        _engine.GetEngineStatus().FlowCount.Should().Be(1);
+
+        // Act
+        var removed = _engine.RemoveFlow("remove-flow");
+
+        // Assert - The flow is unregistered and can no longer be executed
+        removed.Should().BeTrue();
+        _engine.GetEngineStatus().FlowCount.Should().Be(0);
+        var result = await _engine.ExecuteFlowAsync("remove-flow");
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public void RemoveFlow_WithUnknownFlowId_ReturnsFalse()
+    {
+        // Act
+        var removed = _engine.RemoveFlow("no-such-flow");
+
+        // Assert
+        removed.Should().BeFalse();
+        _engine.GetEngineStatus().FlowCount.Should().Be(0);
+    }
+
     #endregion
 
     #region Health Checks Tests

@@ -1,4 +1,5 @@
 using Loco.Api.Controllers;
+using Loco.Core;
 using Loco.Core.Interfaces;
 using Loco.Core.Models;
 using Microsoft.AspNetCore.Mvc;
@@ -942,6 +943,156 @@ namespace Loco.Api.Tests
             }
 
             throw new TimeoutException($"Execution {executionId} did not reach status '{expectedStatus}'.");
+        }
+
+        #endregion
+
+        #region Flow Registration Tests
+
+        // These tests use a REAL SimpleLightEngine instead of the mock: the
+        // defect they pin is in the interaction between the controller's
+        // workflow store and the engine's flow registry. API-created
+        // workflows were never registered with the engine, so every
+        // execution failed with "Flow not found"; a mock engine cannot
+        // exhibit that failure.
+
+        private WorkflowsController CreateRealEngineController(SimpleLightEngine engine)
+        {
+            return new WorkflowsController(engine, _mockRuleStore.Object, _mockLogger.Object);
+        }
+
+        private static WorkflowStepRequest LogStep(string message)
+        {
+            return new WorkflowStepRequest
+            {
+                Order = 1,
+                Type = "log",
+                ActionName = "say",
+                Configuration = new Dictionary<string, object> { ["message"] = message }
+            };
+        }
+
+        private static async Task<string> ExecuteSyncStatusAsync(WorkflowsController controller, string workflowId)
+        {
+            var result = await controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest { AsyncExecution = false });
+            var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            return executionResult.Status;
+        }
+
+        private static async Task<WorkflowDto> CreateWithLogStepAsync(WorkflowsController controller, string name)
+        {
+            var createResult = await controller.CreateWorkflow(new CreateWorkflowRequest
+            {
+                Name = name,
+                Steps = new List<WorkflowStepRequest> { LogStep("hello") }
+            });
+            var createdResult = Assert.IsType<CreatedAtActionResult>(createResult.Result);
+            return Assert.IsType<WorkflowDto>(createdResult.Value);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithLogStep_ThenExecute_Completes()
+        {
+            // Arrange
+            using var engine = new SimpleLightEngine();
+            await engine.StartAsync();
+            var controller = CreateRealEngineController(engine);
+
+            // Act
+            var createdWorkflow = await CreateWithLogStepAsync(controller, $"Registered Flow {Guid.NewGuid()}");
+            var status = await ExecuteSyncStatusAsync(controller, createdWorkflow.Id);
+
+            // Assert - The created workflow is registered with the engine
+            // and executes instead of failing as "Flow not found".
+            Assert.Equal(1, engine.GetEngineStatus().FlowCount);
+            Assert.Equal("Completed", status);
+        }
+
+        [Fact]
+        public async Task UpdateWorkflow_ChangesSteps_ThenExecute_UsesUpdatedDefinition()
+        {
+            // Arrange
+            using var engine = new SimpleLightEngine();
+            await engine.StartAsync();
+            var controller = CreateRealEngineController(engine);
+            var createdWorkflow = await CreateWithLogStepAsync(controller, $"Updated Flow {Guid.NewGuid()}");
+            Assert.Equal("Completed", await ExecuteSyncStatusAsync(controller, createdWorkflow.Id));
+
+            // Act - Replace the working step with an unsupported step type
+            var updateResult = await controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Steps = new List<WorkflowStepRequest>
+                {
+                    new WorkflowStepRequest { Order = 1, Type = "bogus-type", ActionName = "nope" }
+                }
+            });
+            Assert.IsType<OkObjectResult>(updateResult.Result);
+            var statusAfterBrokenUpdate = await ExecuteSyncStatusAsync(controller, createdWorkflow.Id);
+
+            // Act - Restore a working definition
+            var restoreResult = await controller.UpdateWorkflow(createdWorkflow.Id, new UpdateWorkflowRequest
+            {
+                Steps = new List<WorkflowStepRequest> { LogStep("restored") }
+            });
+            Assert.IsType<OkObjectResult>(restoreResult.Result);
+            var statusAfterRestore = await ExecuteSyncStatusAsync(controller, createdWorkflow.Id);
+
+            // Assert - Each execution ran the definition stored at that
+            // time, not the originally created one.
+            Assert.Equal("Failed", statusAfterBrokenUpdate);
+            Assert.Equal("Completed", statusAfterRestore);
+        }
+
+        [Fact]
+        public async Task DeleteWorkflow_ThenExecute_FailsAndUnregistersFlow()
+        {
+            // Arrange
+            using var engine = new SimpleLightEngine();
+            await engine.StartAsync();
+            var controller = CreateRealEngineController(engine);
+            var createdWorkflow = await CreateWithLogStepAsync(controller, $"Deleted Flow {Guid.NewGuid()}");
+            Assert.Equal("Completed", await ExecuteSyncStatusAsync(controller, createdWorkflow.Id));
+
+            // Act
+            var deleteResult = await controller.DeleteWorkflow(createdWorkflow.Id);
+            Assert.IsType<NoContentResult>(deleteResult);
+            var status = await ExecuteSyncStatusAsync(controller, createdWorkflow.Id);
+
+            // Assert - The deleted workflow is unregistered and cannot run
+            Assert.Equal(0, engine.GetEngineStatus().FlowCount);
+            Assert.Equal("Failed", status);
+        }
+
+        [Fact]
+        public async Task CreateWorkflow_WithLogStep_ThenExecuteAsync_Completes()
+        {
+            // Arrange
+            using var engine = new SimpleLightEngine();
+            await engine.StartAsync();
+            var controller = CreateRealEngineController(engine);
+            var createdWorkflow = await CreateWithLogStepAsync(controller, $"Async Flow {Guid.NewGuid()}");
+
+            // Act - Default request: background execution
+            var executeResult = await controller.ExecuteWorkflow(createdWorkflow.Id, new ExecuteWorkflowRequest());
+            var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            Assert.Equal("Running", executionResult.Status);
+
+            // Assert - The background run reaches Completed
+            ExecutionStatusDto? finalStatus = null;
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                var statusResult = await controller.GetExecutionStatus(createdWorkflow.Id, executionResult.ExecutionId);
+                var okResult = Assert.IsType<OkObjectResult>(statusResult.Result);
+                finalStatus = Assert.IsType<ExecutionStatusDto>(okResult.Value);
+                if (finalStatus.Status != "Running")
+                    break;
+                await Task.Delay(25);
+            }
+
+            Assert.NotNull(finalStatus);
+            Assert.Equal("Completed", finalStatus!.Status);
         }
 
         #endregion
