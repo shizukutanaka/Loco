@@ -275,19 +275,53 @@ public class WorkflowsController : ControllerBase
             var executionId = Guid.NewGuid().ToString();
             var startedAt = DateTime.UtcNow;
 
-            var succeeded = await _engine.ExecuteFlowAsync(id, HttpContext?.RequestAborted ?? CancellationToken.None);
-            var completedAt = DateTime.UtcNow;
-            var status = succeeded ? "Completed" : "Failed";
+            // The request fields are execution inputs, not decoration: the
+            // parameters are forwarded to the engine (which seeds the action
+            // context variables with them) and AsyncExecution selects between
+            // background execution and waiting for the final result. Both
+            // used to be accepted and silently ignored. A missing body keeps
+            // the DTO defaults (no parameters, async execution).
+            var parameters = ToEngineParameters(request?.Parameters);
+            var asyncExecution = request?.AsyncExecution ?? true;
 
             var executionStatus = new ExecutionStatusDto
             {
                 ExecutionId = executionId,
                 WorkflowId = id,
-                Status = status,
+                Status = "Running",
                 StartedAt = startedAt,
-                CompletedAt = completedAt,
-                Progress = 100
+                CompletedAt = null,
+                Progress = 0
             };
+            Executions[executionId] = executionStatus;
+
+            if (asyncExecution)
+            {
+                // Background execution: return immediately and let callers
+                // poll GetExecutionStatus. The run is deliberately not tied
+                // to RequestAborted, which fires when this response returns.
+                _ = Task.Run(() => RunExecutionInBackgroundAsync(id, executionId, parameters));
+
+                var accepted = new ExecutionResultDto
+                {
+                    ExecutionId = executionId,
+                    WorkflowId = id,
+                    Status = "Running",
+                    StartedAt = startedAt,
+                    CompletedAt = null,
+                    Progress = 0
+                };
+
+                return Accepted($"/api/v1/workflows/{id}/executions/{executionId}", accepted);
+            }
+
+            var succeeded = await _engine.ExecuteFlowAsync(id, parameters, HttpContext?.RequestAborted ?? CancellationToken.None);
+            var completedAt = DateTime.UtcNow;
+            var status = succeeded ? "Completed" : "Failed";
+
+            executionStatus.Status = status;
+            executionStatus.CompletedAt = completedAt;
+            executionStatus.Progress = 100;
             Executions[executionId] = executionStatus;
 
             var result = new ExecutionResultDto
@@ -309,6 +343,46 @@ public class WorkflowsController : ControllerBase
             _logger.LogError(ex, "Error executing workflow {WorkflowId}", id);
             throw;
         }
+    }
+
+    private static IReadOnlyDictionary<string, object?> ToEngineParameters(Dictionary<string, object>? parameters)
+    {
+        // Null parameters are normalized to an empty set: the engine always
+        // receives the parameters the caller supplied, never a silent drop.
+        if (parameters is null || parameters.Count == 0)
+            return new Dictionary<string, object?>();
+
+        return parameters.ToDictionary(pair => pair.Key, pair => (object?)pair.Value);
+    }
+
+    private async Task RunExecutionInBackgroundAsync(
+        string workflowId,
+        string executionId,
+        IReadOnlyDictionary<string, object?> parameters)
+    {
+        string status;
+        try
+        {
+            var succeeded = await _engine.ExecuteFlowAsync(workflowId, parameters, CancellationToken.None);
+            status = succeeded ? "Completed" : "Failed";
+        }
+        catch (Exception ex)
+        {
+            // A background execution has no caller left to throw to; the
+            // failure is recorded on the execution status instead.
+            _logger.LogError(ex, "Background workflow execution failed: {ExecutionId}", executionId);
+            status = "Failed";
+        }
+
+        if (Executions.TryGetValue(executionId, out var executionStatus))
+        {
+            executionStatus.Status = status;
+            executionStatus.CompletedAt = DateTime.UtcNow;
+            executionStatus.Progress = 100;
+            Executions[executionId] = executionStatus;
+        }
+
+        _logger.LogInformation("Workflow execution finished: {ExecutionId} with status {Status}", executionId, status);
     }
 
     /// <summary>

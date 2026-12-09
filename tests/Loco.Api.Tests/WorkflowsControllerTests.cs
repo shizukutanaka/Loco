@@ -730,15 +730,22 @@ namespace Loco.Api.Tests
         public async Task ExecuteWorkflow_WithValidId_ReturnsAcceptedWithExecutionId()
         {
             // Arrange
+            // AsyncExecution = false pins the synchronous contract this test
+            // asserts (the final result is in the response). The default
+            // (true) is covered by the async regression tests below.
             var workflowId = "workflow-1";
             var request = new ExecuteWorkflowRequest
             {
                 Parameters = new Dictionary<string, object>
                 {
                     { "key", "value" }
-                }
+                },
+                AsyncExecution = false
             };
-            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+            IReadOnlyDictionary<string, object?>? capturedParameters = null;
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .Callback<string, IReadOnlyDictionary<string, object?>?, CancellationToken>(
+                    (_, parameters, _) => capturedParameters = parameters)
                 .ReturnsAsync(true);
 
             // Act
@@ -754,6 +761,10 @@ namespace Loco.Api.Tests
             Assert.NotNull(executionResult.CompletedAt);
             Assert.False(string.IsNullOrEmpty(executionResult.ExecutionId));
             Assert.Equal($"/api/v1/workflows/{workflowId}/executions/{executionResult.ExecutionId}", acceptedResult.Location);
+
+            // The request parameters must reach the engine, not be dropped.
+            Assert.NotNull(capturedParameters);
+            Assert.Equal("value", capturedParameters!["key"]);
         }
 
         [Fact]
@@ -778,8 +789,14 @@ namespace Loco.Api.Tests
             var workflowId = "workflow-1";
             var request = new ExecuteWorkflowRequest
             {
-                Parameters = null
+                Parameters = null,
+                AsyncExecution = false
             };
+            IReadOnlyDictionary<string, object?>? capturedParameters = null;
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .Callback<string, IReadOnlyDictionary<string, object?>?, CancellationToken>(
+                    (_, parameters, _) => capturedParameters = parameters)
+                .ReturnsAsync(true);
 
             // Act
             var result = await _controller.ExecuteWorkflow(workflowId, request);
@@ -787,6 +804,11 @@ namespace Loco.Api.Tests
             // Assert
             var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
             Assert.NotNull(acceptedResult.Value);
+
+            // Null parameters are normalized to an empty dictionary for the
+            // engine (the behavior this test's name has always claimed).
+            Assert.NotNull(capturedParameters);
+            Assert.Empty(capturedParameters!);
         }
 
         [Fact]
@@ -802,8 +824,14 @@ namespace Loco.Api.Tests
                     { "amount", 1500.50 },
                     { "items", new[] { "item1", "item2" } },
                     { "metadata", new { key = "value" } }
-                }
+                },
+                AsyncExecution = false
             };
+            IReadOnlyDictionary<string, object?>? capturedParameters = null;
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .Callback<string, IReadOnlyDictionary<string, object?>?, CancellationToken>(
+                    (_, parameters, _) => capturedParameters = parameters)
+                .ReturnsAsync(true);
 
             // Act
             var result = await _controller.ExecuteWorkflow(workflowId, request);
@@ -811,6 +839,109 @@ namespace Loco.Api.Tests
             // Assert
             var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
             Assert.Equal(202, acceptedResult.StatusCode);
+
+            // Every supplied parameter must be forwarded to the engine.
+            Assert.NotNull(capturedParameters);
+            Assert.Equal(4, capturedParameters!.Count);
+            Assert.Equal("INV-123", capturedParameters["invoice_id"]);
+            Assert.Equal(1500.50, capturedParameters["amount"]);
+        }
+
+        [Fact]
+        public async Task ExecuteWorkflow_WithAsyncExecution_ReturnsRunningImmediately()
+        {
+            // Arrange
+            // The engine blocks on a gate so a synchronous implementation
+            // could not return before the gate is released.
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .Returns(() => gate.Task);
+
+            // Act
+            var executeTask = _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var finishedFirst = await Task.WhenAny(executeTask, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(executeTask, finishedFirst);
+            var result = await executeTask;
+
+            // Assert: accepted as running, not as already completed.
+            var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
+            Assert.Equal(202, acceptedResult.StatusCode);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            Assert.Equal("Running", executionResult.Status);
+            Assert.Equal(0, executionResult.Progress);
+            Assert.Null(executionResult.CompletedAt);
+
+            var runningStatus = await GetRecordedStatusAsync(workflowId, executionResult.ExecutionId);
+            Assert.Equal("Running", runningStatus.Status);
+
+            // Completing the engine run moves the recorded status to Completed.
+            gate.SetResult(true);
+            var completedStatus = await WaitForRecordedStatusAsync(workflowId, executionResult.ExecutionId, "Completed");
+            Assert.Equal(100, completedStatus.Progress);
+            Assert.NotNull(completedStatus.CompletedAt);
+        }
+
+        [Fact]
+        public async Task ExecuteWorkflow_WithAsyncExecution_WhenEngineFails_RecordsFailedStatus()
+        {
+            // Arrange
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
+
+            // Act
+            var result = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+
+            // Assert
+            var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            Assert.Equal("Running", executionResult.Status);
+
+            var failedStatus = await WaitForRecordedStatusAsync(workflowId, executionResult.ExecutionId, "Failed");
+            Assert.Equal(100, failedStatus.Progress);
+            Assert.NotNull(failedStatus.CompletedAt);
+        }
+
+        [Fact]
+        public async Task ExecuteWorkflow_WithAsyncExecution_WhenEngineThrows_RecordsFailedStatus()
+        {
+            // Arrange
+            var workflowId = $"workflow-{Guid.NewGuid()}";
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("Test error"));
+
+            // Act: a background execution has no caller to throw to, so the
+            // request itself must still be accepted.
+            var result = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+
+            // Assert
+            var acceptedResult = Assert.IsType<AcceptedResult>(result.Result);
+            var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
+            Assert.Equal("Running", executionResult.Status);
+
+            var failedStatus = await WaitForRecordedStatusAsync(workflowId, executionResult.ExecutionId, "Failed");
+            Assert.NotNull(failedStatus.CompletedAt);
+        }
+
+        private async Task<ExecutionStatusDto> GetRecordedStatusAsync(string workflowId, string executionId)
+        {
+            var statusResult = await _controller.GetExecutionStatus(workflowId, executionId);
+            var okResult = Assert.IsType<OkObjectResult>(statusResult.Result);
+            return Assert.IsType<ExecutionStatusDto>(okResult.Value);
+        }
+
+        private async Task<ExecutionStatusDto> WaitForRecordedStatusAsync(string workflowId, string executionId, string expectedStatus)
+        {
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                var status = await GetRecordedStatusAsync(workflowId, executionId);
+                if (status.Status == expectedStatus)
+                    return status;
+                await Task.Delay(25);
+            }
+
+            throw new TimeoutException($"Execution {executionId} did not reach status '{expectedStatus}'.");
         }
 
         #endregion
@@ -850,12 +981,14 @@ namespace Loco.Api.Tests
         public async Task GetExecutionStatus_AfterSuccessfulExecution_ReturnsRecordedCompletedStatus()
         {
             // Arrange
+            // Synchronous execution: the recorded status is final as soon as
+            // the execute call returns. (Async mode is covered separately.)
             var workflowId = $"workflow-{Guid.NewGuid()}";
-            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
 
             // Act
-            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest { AsyncExecution = false });
             var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
             var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
             var statusResult = await _controller.GetExecutionStatus(workflowId, executionResult.ExecutionId);
@@ -876,11 +1009,11 @@ namespace Loco.Api.Tests
         {
             // Arrange
             var workflowId = $"workflow-{Guid.NewGuid()}";
-            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(false);
 
             // Act
-            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest { AsyncExecution = false });
             var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
             var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
             var statusResult = await _controller.GetExecutionStatus(workflowId, executionResult.ExecutionId);
@@ -915,9 +1048,9 @@ namespace Loco.Api.Tests
             // Arrange
             var workflowId = $"workflow-{Guid.NewGuid()}";
             var otherWorkflowId = $"workflow-{Guid.NewGuid()}";
-            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<CancellationToken>()))
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(workflowId, It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
-            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest());
+            var executeResult = await _controller.ExecuteWorkflow(workflowId, new ExecuteWorkflowRequest { AsyncExecution = false });
             var acceptedResult = Assert.IsType<AcceptedResult>(executeResult.Result);
             var executionResult = Assert.IsType<ExecutionResultDto>(acceptedResult.Value);
 
@@ -942,11 +1075,13 @@ namespace Loco.Api.Tests
             // project failed to compile because of it). The real execution
             // entry point is ExecuteFlowAsync, which ExecuteWorkflow now calls.
             var workflowId = "workflow-1";
-            _mockEngine.Setup(x => x.ExecuteFlowAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            _mockEngine.Setup(x => x.ExecuteFlowAsync(It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new InvalidOperationException("Test error"));
 
-            // Act & Assert - Exception should propagate
-            var request = new ExecuteWorkflowRequest();
+            // Act & Assert - Exception should propagate in synchronous mode
+            // (background mode records the failure instead; see the async
+            // regression tests in the Execute Workflow region).
+            var request = new ExecuteWorkflowRequest { AsyncExecution = false };
             await Assert.ThrowsAsync<InvalidOperationException>(
                 () => _controller.ExecuteWorkflow(workflowId, request)
             );

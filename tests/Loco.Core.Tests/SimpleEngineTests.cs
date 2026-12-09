@@ -58,6 +58,58 @@ namespace Loco.Core.Tests
             }
         }
 
+        private sealed class VariableCapturingAction : IAction
+        {
+            public string Id => "capture";
+            public string Name => "capture";
+            public Dictionary<string, object?>? SeenVariables { get; private set; }
+
+            public Task<bool> ExecuteAsync(IActionContext context)
+            {
+                SeenVariables = new Dictionary<string, object?>(context.Variables);
+                return Task.FromResult(true);
+            }
+        }
+
+        [Fact]
+        public async Task ExecuteFlowAsync_WithParameters_SeedsActionContextVariables()
+        {
+            using var engine = new SimpleLightEngine(null);
+            var capture = new VariableCapturingAction();
+            var flow = new SimpleFlow("Parameterized Flow", "", "param-flow");
+            flow.Actions.Add(capture);
+            engine.AddFlow(flow);
+
+            var parameters = new Dictionary<string, object?>
+            {
+                ["invoice_id"] = "INV-123",
+                ["amount"] = 1500.50,
+            };
+
+            var result = await engine.ExecuteFlowAsync("param-flow", parameters);
+
+            Assert.True(result);
+            Assert.NotNull(capture.SeenVariables);
+            Assert.Equal("INV-123", capture.SeenVariables!["invoice_id"]);
+            Assert.Equal(1500.50, capture.SeenVariables["amount"]);
+        }
+
+        [Fact]
+        public async Task ExecuteFlowAsync_WithoutParameters_LeavesActionContextVariablesEmpty()
+        {
+            using var engine = new SimpleLightEngine(null);
+            var capture = new VariableCapturingAction();
+            var flow = new SimpleFlow("Plain Flow", "", "plain-flow");
+            flow.Actions.Add(capture);
+            engine.AddFlow(flow);
+
+            var result = await engine.ExecuteFlowAsync("plain-flow");
+
+            Assert.True(result);
+            Assert.NotNull(capture.SeenVariables);
+            Assert.Empty(capture.SeenVariables!);
+        }
+
         [Fact]
         public async Task ExecuteFlowAsync_WhenAStepFails_ReturnsFalseAndStopsLaterSteps()
         {
