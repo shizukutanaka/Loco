@@ -113,6 +113,11 @@ namespace Loco.Core
             return ExecuteFlowAsync(flowId);
         }
 
+        public Task<bool> ExecuteFlowAsync(string flowId, IReadOnlyDictionary<string, object?>? parameters, CancellationToken cancellationToken = default)
+        {
+            return ExecuteFlowCoreAsync(flowId, parameters, cancellationToken);
+        }
+
         public void AddFlow(IFlow flow)
         {
             if (flow is SimpleFlow simpleFlow)
@@ -386,7 +391,12 @@ namespace Loco.Core
         }
 
 
-        public async Task<bool> ExecuteFlowAsync(string flowId)
+        public Task<bool> ExecuteFlowAsync(string flowId)
+        {
+            return ExecuteFlowCoreAsync(flowId, parameters: null, CancellationToken.None);
+        }
+
+        private async Task<bool> ExecuteFlowCoreAsync(string flowId, IReadOnlyDictionary<string, object?>? parameters, CancellationToken callerToken)
         {
             ThrowIfDisposed();
 
@@ -415,12 +425,18 @@ namespace Loco.Core
                 _logger?.LogInformation("Executing flow: {FlowId}", flowId);
 
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(_config.DefaultTimeoutSeconds));
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, cts.Token);
 
                 var context = new ActionContext
                 {
-                    Variables = new Dictionary<string, object?>(),
+                    // Caller-supplied execution parameters seed the context
+                    // variables so actions can read them; without this the
+                    // parameters accepted at the API surface went nowhere.
+                    Variables = parameters is null
+                        ? new Dictionary<string, object?>()
+                        : new Dictionary<string, object?>(parameters),
                     Logger = _logger,
-                    CancellationToken = cts.Token,
+                    CancellationToken = linkedCts.Token,
                     FlowId = flowId
                 };
 
@@ -437,8 +453,15 @@ namespace Loco.Core
             }
             catch (OperationCanceledException)
             {
-                _logger?.LogWarning("Flow execution timeout after {Timeout}s: {FlowId}",
-                    _config.DefaultTimeoutSeconds, flowId);
+                if (callerToken.IsCancellationRequested)
+                {
+                    _logger?.LogWarning("Flow execution cancelled by caller: {FlowId}", flowId);
+                }
+                else
+                {
+                    _logger?.LogWarning("Flow execution timeout after {Timeout}s: {FlowId}",
+                        _config.DefaultTimeoutSeconds, flowId);
+                }
                 return false;
             }
             catch (Exception ex)

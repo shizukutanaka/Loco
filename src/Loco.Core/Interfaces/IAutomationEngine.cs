@@ -14,6 +14,15 @@ namespace Loco.Core.Interfaces
         Task StartAsync(CancellationToken cancellationToken = default);
         Task StopAsync(CancellationToken cancellationToken = default);
         Task<bool> ExecuteFlowAsync(string flowId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Execute a flow, seeding the action context variables with the
+        /// caller-supplied execution parameters. Parameters are inputs to the
+        /// execution: an implementation must expose them to actions through
+        /// <see cref="IActionContext.Variables"/> rather than silently
+        /// discarding them.
+        /// </summary>
+        Task<bool> ExecuteFlowAsync(string flowId, IReadOnlyDictionary<string, object?>? parameters, CancellationToken cancellationToken = default);
         void AddFlow(IFlow flow);
     }
 
