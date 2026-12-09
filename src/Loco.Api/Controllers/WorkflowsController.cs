@@ -1,10 +1,13 @@
 using Loco.Api.Middleware;
 using Loco.Core.Interfaces;
 using Loco.Core.Models;
+using Loco.Core.Workflows;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
 
 namespace Loco.Api.Controllers;
 
@@ -23,6 +26,11 @@ public class WorkflowsController : ControllerBase
     private readonly IAutomationEngine _engine;
     private readonly IRuleStore _ruleStore;
     private readonly ILogger<WorkflowsController> _logger;
+
+    // Converts stored workflow DTOs into executable flows through the same
+    // loader the CLI uses for workflow files, so both surfaces share one
+    // validation/conversion path.
+    private readonly WorkflowLoader _workflowLoader = new();
 
     public WorkflowsController(
         IAutomationEngine engine,
@@ -157,6 +165,7 @@ public class WorkflowsController : ControllerBase
                 UpdatedAt = DateTime.UtcNow
             };
             Workflows[workflow.Id] = workflow;
+            SyncFlowRegistration(workflow);
 
             _logger.LogInformation("Workflow created: {WorkflowId}", workflow.Id);
 
@@ -205,7 +214,10 @@ public class WorkflowsController : ControllerBase
                 };
 
                 if (Workflows.TryUpdate(id, updatedWorkflow, existingWorkflow))
+                {
+                    SyncFlowRegistration(updatedWorkflow);
                     return Ok(updatedWorkflow);
+                }
             }
 
             return NotFound(new { code = "NOT_FOUND", message = $"Workflow '{id}' not found" });
@@ -238,7 +250,12 @@ public class WorkflowsController : ControllerBase
         try
         {
             if (Workflows.TryRemove(id, out _))
+            {
+                // The engine registration must go with the stored workflow:
+                // without this a deleted workflow stayed executable.
+                _engine.RemoveFlow(id);
                 return NoContent();
+            }
 
             return NotFound(new { code = "NOT_FOUND", message = $"Workflow '{id}' not found" });
         }
@@ -283,6 +300,15 @@ public class WorkflowsController : ControllerBase
             // the DTO defaults (no parameters, async execution).
             var parameters = ToEngineParameters(request?.Parameters);
             var asyncExecution = request?.AsyncExecution ?? true;
+
+            // The stored definition is the source of truth for what runs:
+            // refresh the engine registration from it before executing, in
+            // this request thread (the background branch below must not be
+            // the one to register). A workflow this API does not store is
+            // left to the engine as before (it may have been registered by
+            // another surface).
+            if (Workflows.TryGetValue(id, out var storedWorkflow))
+                SyncFlowRegistration(storedWorkflow);
 
             var executionStatus = new ExecutionStatusDto
             {
@@ -353,6 +379,86 @@ public class WorkflowsController : ControllerBase
             return new Dictionary<string, object?>();
 
         return parameters.ToDictionary(pair => pair.Key, pair => (object?)pair.Value);
+    }
+
+    /// <summary>
+    /// Keeps the engine's flow registry in sync with the stored workflow.
+    /// Called on create, on update and again before execution, so the
+    /// definition that runs is always the one this API currently stores.
+    /// Previously nothing ever registered API workflows with the engine,
+    /// so every execution of an API-created workflow failed with
+    /// "Flow not found". A definition that no longer converts (validation
+    /// errors in the loader) unregisters any earlier registration instead
+    /// of silently running a stale definition; the execution then fails
+    /// honestly as not found.
+    /// </summary>
+    private void SyncFlowRegistration(WorkflowDto workflow)
+    {
+        var flow = _workflowLoader.LoadFromDefinition(ToWorkflowDefinition(workflow));
+        if (flow is not null)
+        {
+            _engine.AddFlow(flow);
+            return;
+        }
+
+        _engine.RemoveFlow(workflow.Id);
+        _logger.LogWarning(
+            "Workflow {WorkflowId} could not be converted to an executable flow; any previous registration was removed",
+            workflow.Id);
+    }
+
+    private static WorkflowDefinition ToWorkflowDefinition(WorkflowDto workflow)
+    {
+        return new WorkflowDefinition
+        {
+            Id = workflow.Id,
+            Name = workflow.Name,
+            Description = workflow.Description,
+            Steps = workflow.Steps?
+                .OrderBy(step => step.Order)
+                .Select(step => new WorkflowStep
+                {
+                    Id = step.Id,
+                    Name = step.ActionName,
+                    Type = step.Type,
+                    Message = ConfigurationString(step, "message"),
+                    Duration = ConfigurationString(step, "duration"),
+                    Command = ConfigurationString(step, "command"),
+                    Url = ConfigurationString(step, "url"),
+                    Method = ConfigurationString(step, "method"),
+                    Path = ConfigurationString(step, "path"),
+                    Source = ConfigurationString(step, "source"),
+                    Destination = ConfigurationString(step, "destination"),
+                    SaveOutput = ConfigurationString(step, "saveOutput")
+                })
+                .ToList()
+        };
+    }
+
+    private static string? ConfigurationString(WorkflowStepDto step, string key)
+    {
+        // Step configuration values arrive as JSON values at runtime, so a
+        // string field may be a string, a JsonElement, or another primitive
+        // supplied directly by a test/SDK caller.
+        if (step.Configuration is null)
+            return null;
+
+        foreach (var pair in step.Configuration)
+        {
+            if (!string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            return pair.Value switch
+            {
+                null => null,
+                string text => text,
+                JsonElement element when element.ValueKind == JsonValueKind.String => element.GetString(),
+                JsonElement element => element.GetRawText(),
+                _ => Convert.ToString(pair.Value, CultureInfo.InvariantCulture)
+            };
+        }
+
+        return null;
     }
 
     private async Task RunExecutionInBackgroundAsync(

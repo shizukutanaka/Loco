@@ -113,8 +113,12 @@ namespace Loco.Core.Workflows
 
         /// <summary>
         /// Loads a workflow from a WorkflowDefinition object.
+        /// Public because the API layer converts its stored workflow DTOs
+        /// into definitions and loads them through this same path, so a
+        /// workflow executes identically whether it came from a file or
+        /// from the REST API (one validation/conversion implementation).
         /// </summary>
-        private SimpleFlow? LoadFromDefinition(WorkflowDefinition definition)
+        public SimpleFlow? LoadFromDefinition(WorkflowDefinition definition)
         {
             try
             {

@@ -24,6 +24,15 @@ namespace Loco.Core.Interfaces
         /// </summary>
         Task<bool> ExecuteFlowAsync(string flowId, IReadOnlyDictionary<string, object?>? parameters, CancellationToken cancellationToken = default);
         void AddFlow(IFlow flow);
+
+        /// <summary>
+        /// Remove a previously registered flow so it can no longer be
+        /// executed. Returns true when a flow with that ID was registered.
+        /// Callers that own a flow's definition (e.g. the API's workflow
+        /// store) must call this when the definition is deleted, otherwise
+        /// the deleted flow stays executable.
+        /// </summary>
+        bool RemoveFlow(string flowId);
     }
 
     /// <summary>
