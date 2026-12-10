@@ -1,8 +1,11 @@
 using FluentAssertions;
 using Loco.Core;
 using Loco.Core.Configuration;
+using Loco.Core.Interfaces;
 using Loco.Core.Models;
 using System;
+using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -231,6 +234,49 @@ public class SimpleLightEngineTests : IDisposable
         _engine.GetEngineStatus().FlowCount.Should().Be(0);
     }
 
+    [Fact]
+    public async Task ExecuteFlowAsync_WithCancellationToken_StopsLongRunningAction()
+    {
+        await _engine.StartAsync();
+        var action = new DelayAction(TimeSpan.FromSeconds(3));
+        var flow = new SimpleFlow("Cancellable Flow", "Test Description", "cancellable-flow");
+        flow.Actions.Add(action);
+        _engine.AddFlow(flow);
+        using var cts = new CancellationTokenSource();
+
+        var stopwatch = Stopwatch.StartNew();
+        var execution = _engine.ExecuteFlowAsync("cancellable-flow", cts.Token);
+        cts.CancelAfter(100);
+        var result = await execution;
+        stopwatch.Stop();
+
+        result.Should().BeFalse();
+        action.ObservedCancellation.Should().BeTrue();
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ExecuteFlowAsync_WithoutCancellation_CompletesSuccessfully()
+    {
+        await _engine.StartAsync();
+        var tokenAction = new DelayAction(TimeSpan.FromMilliseconds(10));
+        var tokenFlow = new SimpleFlow("Token Flow", "Test Description", "token-flow");
+        tokenFlow.Actions.Add(tokenAction);
+        _engine.AddFlow(tokenFlow);
+        var argumentlessAction = new DelayAction(TimeSpan.FromMilliseconds(10));
+        var argumentlessFlow = new SimpleFlow("Argumentless Flow", "Test Description", "argumentless-flow");
+        argumentlessFlow.Actions.Add(argumentlessAction);
+        _engine.AddFlow(argumentlessFlow);
+
+        var tokenResult = await _engine.ExecuteFlowAsync("token-flow", CancellationToken.None);
+        var argumentlessResult = await _engine.ExecuteFlowAsync("argumentless-flow");
+
+        tokenResult.Should().BeTrue();
+        argumentlessResult.Should().BeTrue();
+        tokenAction.ObservedCancellation.Should().BeFalse();
+        argumentlessAction.ObservedCancellation.Should().BeFalse();
+    }
+
     #endregion
 
     #region Health Checks Tests
@@ -269,6 +315,34 @@ public class SimpleLightEngineTests : IDisposable
     }
 
     #endregion
+
+    private sealed class DelayAction : IAction
+    {
+        private readonly TimeSpan _delay;
+
+        public DelayAction(TimeSpan delay)
+        {
+            _delay = delay;
+        }
+
+        public string Id { get; } = Guid.NewGuid().ToString();
+        public string Name { get; } = "Delay";
+        public bool ObservedCancellation { get; private set; }
+
+        public async Task<bool> ExecuteAsync(IActionContext context)
+        {
+            try
+            {
+                await Task.Delay(_delay, context.CancellationToken);
+                return true;
+            }
+            catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+            {
+                ObservedCancellation = true;
+                throw;
+            }
+        }
+    }
 
     public void Dispose()
     {
