@@ -110,7 +110,7 @@ namespace Loco.Core
 
         public Task<bool> ExecuteFlowAsync(string flowId, CancellationToken cancellationToken = default)
         {
-            return ExecuteFlowAsync(flowId);
+            return ExecuteFlowCoreAsync(flowId, parameters: null, cancellationToken);
         }
 
         public Task<bool> ExecuteFlowAsync(string flowId, IReadOnlyDictionary<string, object?>? parameters, CancellationToken cancellationToken = default)
