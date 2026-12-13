@@ -433,7 +433,7 @@ namespace Loco.Core
             var semaphoreAcquired = false;
             try
             {
-                await _executionSemaphore.WaitAsync();
+                await _executionSemaphore.WaitAsync(callerToken);
                 semaphoreAcquired = true;
 
                 _status.TotalExecutions++;
@@ -456,7 +456,7 @@ namespace Loco.Core
                     FlowId = flowId
                 };
 
-                await flow.ExecuteAsync(context);
+                await flow.ExecuteAsync(context, linkedCts.Token);
 
                 var duration = DateTime.UtcNow - startTime;
                 _status.SuccessfulExecutions++;
