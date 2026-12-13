@@ -277,6 +277,88 @@ public class SimpleLightEngineTests : IDisposable
         argumentlessAction.ObservedCancellation.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ExecuteFlowAsync_WithAlreadyCancelledToken_DoesNotRunActionsOrCountSuccess()
+    {
+        await _engine.StartAsync();
+        var firstAction = new RecordingSuccessfulAction();
+        var secondAction = new RecordingSuccessfulAction();
+        var flow = new SimpleFlow("Pre-cancelled Flow", "Test Description", "pre-cancelled-flow");
+        flow.Actions.Add(firstAction);
+        flow.Actions.Add(secondAction);
+        _engine.AddFlow(flow);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var result = await _engine.ExecuteFlowAsync("pre-cancelled-flow", cts.Token);
+
+        result.Should().BeFalse();
+        firstAction.ExecutionCount.Should().Be(0);
+        secondAction.ExecutionCount.Should().Be(0);
+        _engine.GetEngineStatus().SuccessfulExecutions.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ExecuteFlowAsync_WhenCancelledBetweenSteps_DoesNotRunRemainingActionsOrCountSuccess()
+    {
+        await _engine.StartAsync();
+        using var cts = new CancellationTokenSource();
+        var firstAction = new RecordingSuccessfulAction(() => cts.Cancel());
+        var secondAction = new RecordingSuccessfulAction();
+        var thirdAction = new RecordingSuccessfulAction();
+        var flow = new SimpleFlow("Step Boundary Flow", "Test Description", "step-boundary-flow");
+        flow.Actions.Add(firstAction);
+        flow.Actions.Add(secondAction);
+        flow.Actions.Add(thirdAction);
+        _engine.AddFlow(flow);
+
+        var result = await _engine.ExecuteFlowAsync("step-boundary-flow", cts.Token);
+
+        result.Should().BeFalse();
+        firstAction.ExecutionCount.Should().Be(1);
+        secondAction.ExecutionCount.Should().Be(0);
+        thirdAction.ExecutionCount.Should().Be(0);
+        _engine.GetEngineStatus().SuccessfulExecutions.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ExecuteFlowAsync_WhenCancelledWaitingForSemaphore_ReturnsFalseWithoutRunningAction()
+    {
+        using var engine = new SimpleLightEngine(null, new LocoConfig { MaxConcurrentFlows = 1 });
+        var blockingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBlockingAction = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockingAction = new BlockingSuccessfulAction(blockingStarted, releaseBlockingAction.Task);
+        var blockingFlow = new SimpleFlow("Blocking Flow", "Test Description", "blocking-flow");
+        blockingFlow.Actions.Add(blockingAction);
+        engine.AddFlow(blockingFlow);
+        var waitingAction = new RecordingSuccessfulAction();
+        var waitingFlow = new SimpleFlow("Waiting Flow", "Test Description", "waiting-flow");
+        waitingFlow.Actions.Add(waitingAction);
+        engine.AddFlow(waitingFlow);
+
+        var blockingExecution = engine.ExecuteFlowAsync("blocking-flow");
+        await blockingStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        using var cts = new CancellationTokenSource();
+        var waitingExecution = engine.ExecuteFlowAsync("waiting-flow", cts.Token);
+        await Task.Delay(50);
+        cts.Cancel();
+
+        try
+        {
+            var completed = await Task.WhenAny(waitingExecution, Task.Delay(TimeSpan.FromMilliseconds(500)));
+            completed.Should().BeSameAs(waitingExecution);
+            (await waitingExecution).Should().BeFalse();
+            waitingAction.ExecutionCount.Should().Be(0);
+            engine.GetEngineStatus().SuccessfulExecutions.Should().Be(0);
+        }
+        finally
+        {
+            releaseBlockingAction.TrySetResult();
+        }
+
+        (await blockingExecution).Should().BeTrue();
+    }
+
     #endregion
 
     #region Health Checks Tests
@@ -315,6 +397,49 @@ public class SimpleLightEngineTests : IDisposable
     }
 
     #endregion
+
+    private sealed class RecordingSuccessfulAction : IAction
+    {
+        private readonly Action? _onExecute;
+
+        public RecordingSuccessfulAction(Action? onExecute = null)
+        {
+            _onExecute = onExecute;
+        }
+
+        public string Id { get; } = Guid.NewGuid().ToString();
+        public string Name { get; } = "Recording Successful Action";
+        public int ExecutionCount { get; private set; }
+
+        public Task<bool> ExecuteAsync(IActionContext context)
+        {
+            ExecutionCount++;
+            _onExecute?.Invoke();
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class BlockingSuccessfulAction : IAction
+    {
+        private readonly TaskCompletionSource _started;
+        private readonly Task _release;
+
+        public BlockingSuccessfulAction(TaskCompletionSource started, Task release)
+        {
+            _started = started;
+            _release = release;
+        }
+
+        public string Id { get; } = Guid.NewGuid().ToString();
+        public string Name { get; } = "Blocking Successful Action";
+
+        public async Task<bool> ExecuteAsync(IActionContext context)
+        {
+            _started.TrySetResult();
+            await _release;
+            return true;
+        }
+    }
 
     private sealed class DelayAction : IAction
     {

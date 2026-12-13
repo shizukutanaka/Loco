@@ -128,7 +128,7 @@ namespace Loco.Core.Models
                 if (cancellationToken.IsCancellationRequested)
                 {
                     context.Logger?.LogInformation("Flow execution cancelled: {FlowName}", Name);
-                    break;
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
 
                 context.ActionId = action.Id;
