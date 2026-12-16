@@ -125,6 +125,8 @@ namespace Loco.Core.Storage
             await _semaphore.WaitAsync();
             try
             {
+                await EnsureCacheLoadedCoreAsync();
+
                 // キャッシュを更新
                 var isNew = !_cache.ContainsKey(rule.Id);
                 _cache.AddOrUpdate(rule.Id, rule, (_, _) => rule);
@@ -159,6 +161,8 @@ namespace Loco.Core.Storage
             await _semaphore.WaitAsync();
             try
             {
+                await EnsureCacheLoadedCoreAsync();
+
                 var rulesList = rules.ToList();
                 foreach (var rule in rulesList)
                 {
@@ -188,6 +192,8 @@ namespace Loco.Core.Storage
             await _semaphore.WaitAsync();
             try
             {
+                await EnsureCacheLoadedCoreAsync();
+
                 if (_cache.TryRemove(ruleId, out _))
                 {
                     await SaveRulesAsync(_cache.Values.ToList());
@@ -261,29 +267,34 @@ namespace Loco.Core.Storage
             await _semaphore.WaitAsync();
             try
             {
-                // ダブルチェックロック
-                if (_cacheLoaded && DateTime.UtcNow - _lastCacheLoad < _cacheExpiration)
-                {
-                    return;
-                }
-
-                var rules = await LoadRulesAsync();
-                _cache.Clear();
-
-                foreach (var rule in rules)
-                {
-                    _cache.TryAdd(rule.Id, rule);
-                }
-
-                _lastCacheLoad = DateTime.UtcNow;
-                _cacheLoaded = true;
-
-                _logger?.LogDebug("Cache loaded with {RuleCount} rules", rules.Count);
+                await EnsureCacheLoadedCoreAsync();
             }
             finally
             {
                 _semaphore.Release();
             }
+        }
+
+        private async Task EnsureCacheLoadedCoreAsync()
+        {
+            // ダブルチェックロック
+            if (_cacheLoaded && DateTime.UtcNow - _lastCacheLoad < _cacheExpiration)
+            {
+                return;
+            }
+
+            var rules = await LoadRulesAsync();
+            _cache.Clear();
+
+            foreach (var rule in rules)
+            {
+                _cache.TryAdd(rule.Id, rule);
+            }
+
+            _lastCacheLoad = DateTime.UtcNow;
+            _cacheLoaded = true;
+
+            _logger?.LogDebug("Cache loaded with {RuleCount} rules", rules.Count);
         }
 
         /// <summary>
@@ -292,27 +303,34 @@ namespace Loco.Core.Storage
         /// </summary>
         private async Task<List<SimpleRule>> LoadRulesAsync()
         {
-            try
+            if (!File.Exists(_filePath))
             {
-                if (!File.Exists(_filePath))
-                {
-                    return new List<SimpleRule>();
-                }
-
-                var json = await File.ReadAllTextAsync(_filePath);
-                if (string.IsNullOrWhiteSpace(json))
-                {
-                    return new List<SimpleRule>();
-                }
-
-                var rules = JsonSerializer.Deserialize<List<SimpleRule>>(json, JsonDefaults.Configuration);
-                return rules ?? new List<SimpleRule>();
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "Failed to load rules from {FilePath}", _filePath);
                 return new List<SimpleRule>();
             }
+
+            List<SimpleRule>? rules;
+            try
+            {
+                var json = await File.ReadAllTextAsync(_filePath);
+                rules = JsonSerializer.Deserialize<List<SimpleRule>>(json, JsonDefaults.Configuration);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger?.LogError(ex, "Failed to load rules from {FilePath}", _filePath);
+                throw new InvalidDataException($"Failed to read or parse rule store file '{_filePath}'.", ex);
+            }
+
+            if (rules is null)
+            {
+                throw new InvalidDataException($"Rule store file '{_filePath}' does not contain a JSON array.");
+            }
+
+            if (rules.Any(static rule => rule is null))
+            {
+                throw new InvalidDataException($"Rule store file '{_filePath}' contains a null rule entry.");
+            }
+
+            return rules;
         }
 
         /// <summary>

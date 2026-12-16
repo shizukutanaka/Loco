@@ -247,6 +247,23 @@ public class JsonFileRuleStoreTests : IDisposable
         File.Exists(_testFilePath).Should().BeTrue();
     }
 
+    [Fact]
+    public async Task UpsertRuleAsync_WithExistingFile_PreservesPreviouslyPersistedRules()
+    {
+        // Arrange
+        await _store.UpsertRuleAsync(new SimpleRule { Id = "existing-rule", Name = "Existing" });
+        var newStore = new JsonFileRuleStore(_testFilePath);
+
+        // Act
+        await newStore.UpsertRuleAsync(new SimpleRule { Id = "new-rule", Name = "New" });
+        var rules = await newStore.GetRulesAsync();
+
+        // Assert
+        rules.Should().HaveCount(2);
+        rules.Should().Contain(r => r.Id == "existing-rule");
+        rules.Should().Contain(r => r.Id == "new-rule");
+    }
+
     #endregion
 
     #region Error Handling Tests
@@ -277,6 +294,51 @@ public class JsonFileRuleStoreTests : IDisposable
 
         // Assert
         result.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetRulesAsync_WithCorruptedFile_ThrowsInvalidDataException()
+    {
+        // Arrange
+        const string corruptedJson = "[{\"id\":\"rule-1\",\"name\":\"Test Rule\"";
+        await File.WriteAllTextAsync(_testFilePath, corruptedJson);
+
+        // Act
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => _store.GetRulesAsync());
+
+        // Assert
+        exception.Message.Should().Contain("rule store");
+        exception.InnerException.Should().NotBeNull();
+        (await File.ReadAllTextAsync(_testFilePath)).Should().Be(corruptedJson);
+    }
+
+    [Fact]
+    public async Task UpsertRuleAsync_WithCorruptedFile_ThrowsAndPreservesOriginalFile()
+    {
+        // Arrange
+        const string corruptedJson = "[{\"id\":\"rule-1\",\"name\":\"Test Rule\"";
+        await File.WriteAllTextAsync(_testFilePath, corruptedJson);
+        var rule = new SimpleRule { Id = "new-rule", Name = "New Rule" };
+
+        // Act
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => _store.UpsertRuleAsync(rule));
+
+        // Assert
+        exception.InnerException.Should().NotBeNull();
+        (await File.ReadAllTextAsync(_testFilePath)).Should().Be(corruptedJson);
+    }
+
+    [Fact]
+    public async Task GetRulesAsync_WithNullEntryInFile_ThrowsInvalidDataException()
+    {
+        // Arrange
+        await File.WriteAllTextAsync(_testFilePath, "[null]");
+
+        // Act
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => _store.GetRulesAsync());
+
+        // Assert
+        exception.Message.Should().Contain("null");
     }
 
     #endregion
