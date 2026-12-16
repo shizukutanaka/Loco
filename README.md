@@ -15,7 +15,7 @@ Loco is a lightweight, production-ready workflow automation engine designed for 
 - **🔄 Async/Await**: Full async support for non-blocking operations
 - **📊 Observability**: OpenTelemetry integration, structured logging with correlation IDs
 - **🛡️ Reliability**: Error recovery, automatic retries, health checks
-- **📚 Well-Tested**: 130+ unit tests, property-based testing, chaos engineering tests
+- **📚 Well-Tested**: 258 automated tests in the solution test projects, including property-based and chaos engineering tests
 - **🤖 AI-Native**: Built-in support for OpenAI, Anthropic Claude with cost tracking
 - **🔌 Pre-built Integrations**: 15 ready-to-use connectors covering 95%+ of automation use cases
 - **📊 Visual Workflows**: JSON-based workflow builder with 10 pre-built templates
@@ -91,26 +91,21 @@ curl -X POST http://localhost:5000/api/v1/workflows/{workflow-id}/execute \
   -d '{"parameters": {}}'
 ```
 
-Current limits of the HTTP API: listing workflows returns what the
-engine knows about, execution is acknowledged with `202` but there is
-no execution-status endpoint yet, so calls such as the SDKs'
-`wait_for_execution` cannot complete against this API today.
+The API keeps workflow and execution state in memory, so both are reset
+when the process restarts. Execution is acknowledged with `202`; poll
+`GET /api/v1/workflows/{workflow-id}/executions/{execution-id}` for status.
 
 ### Python SDK
 
 ```python
 from loco_client import LocoClient
 
-client = LocoClient("http://localhost:5000", api_key="your-api-key")
+async with LocoClient("http://localhost:5000", jwt_token="<token>") as client:
+    # List workflows
+    workflows = await client.list_workflows()
 
-# List workflows
-workflows = await client.workflows.list()
-
-# Execute a workflow
-result = await client.workflows.execute("workflow-id", {"param": "value"})
-
-# Wait for completion
-execution = await client.workflows.wait_for_execution("workflow-id", result.execution_id)
+    # Execute a workflow
+    result = await client.execute_workflow("workflow-id", {"param": "value"})
 ```
 
 ### TypeScript/JavaScript SDK
@@ -119,7 +114,7 @@ execution = await client.workflows.wait_for_execution("workflow-id", result.exec
 import { LocoClient } from "loco-client";
 
 const client = new LocoClient("http://localhost:5000", {
-  apiKey: "your-api-key"
+  jwtToken: "<token>"
 });
 
 // List workflows
@@ -127,17 +122,19 @@ const workflows = await client.workflows.list();
 
 // Execute a workflow
 const result = await client.workflows.execute("workflow-id", { param: "value" });
-
-// Wait for completion
-const execution = await client.workflows.waitForExecution("workflow-id", result.execution_id);
 ```
+
+The API currently serializes responses with PascalCase property names. The
+SDKs' wait-for-completion helpers expect a snake_case `status` field, so
+they do not complete against the current API; poll the REST execution-status
+endpoint directly or read the PascalCase fields instead.
 
 ## Architecture
 
 ### Core Components
 
 - **Loco.Core**: Core workflow engine, rule management, and storage abstractions
-  - **Practical Patterns**: 37 lightweight, production-ready patterns (see below)
+  - **Practical Patterns**: 32 lightweight, production-ready pattern implementations (see below)
   - **Visual Workflow Engine**: JSON-based workflow builder with 10 templates - [Docs](src/Loco.Core/Workflows/README.md)
   - **AI Integration**: Multi-provider AI framework (OpenAI, Claude) - [Docs](src/Loco.Core/AI/AIIntegrationFramework.cs)
   - **Pre-built Integrations**: 15 ready-to-use connectors across 3 phases - [Docs](src/Loco.Core/Integrations/README.md)
@@ -150,20 +147,20 @@ const execution = await client.workflows.waitForExecution("workflow-id", result.
   - Real-time configuration with dynamic forms
   - JSON export/import for workflow persistence
   - <2s load time, <100ms node operations
-- **Loco.Api**: REST API with OpenAPI/Swagger documentation
+- **Loco.Api**: REST API server
 - **Loco.Cli**: Command-line interface for local automation
 - **SDKs**: Client libraries for Python and TypeScript/JavaScript
 
 ### Loco.Core Practical Patterns 🎯
 
-**NEW**: A complete collection of 23 simple, high-performance patterns following Carmack/Pike/Martin design principles.
+**NEW**: A collection of 32 simple, high-performance, production-ready pattern implementations following Carmack/Pike/Martin design principles.
 
 📚 **[Complete Documentation](src/Loco.Core/Practical/INDEX.md)** | 🚀 **[Quick Reference](src/Loco.Core/Practical/QUICK_REFERENCE.md)**
 
 **Key Features**:
 - ✅ 10M+ ops/sec performance (cache, metrics, pooling)
-- ✅ Zero external dependencies (except JWT)
-- ✅ <500 lines per pattern
+- ✅ No dependencies outside the .NET base class libraries
+- ✅ Small single-file implementations
 - ✅ Thread-safe by default
 - ✅ 50-100x faster than heavy frameworks
 
@@ -172,7 +169,7 @@ const execution = await client.workflows.waitForExecution("workflow-id", result.
 - `SimpleDatabase` - Direct SQL without ORM overhead
 - `SimpleCache` - High-performance caching (10M+ ops/sec)
 - `SimpleJob` - Background job system
-- `SimpleAuth` - JWT authentication
+- `SimpleRateLimiter` - Token bucket and sliding-window rate limiting
 - `SimpleMonitoring` - Complete observability stack
 
 **Documentation**:
@@ -190,14 +187,14 @@ const execution = await client.workflows.waitForExecution("workflow-id", result.
 loco/
 ├── src/
 │   ├── Loco.Core/           # Core engine
-│   │   ├── Practical/       # 🎯 37 lightweight patterns (143KB docs)
+│   │   ├── Practical/       # 🎯 32 lightweight pattern implementations
 │   │   ├── Workflows/       # 📊 Visual workflow engine (JSON-based, 10 templates)
 │   │   ├── AI/              # 🤖 AI integration framework (OpenAI, Claude)
 │   │   └── Integrations/    # 🔌 15 pre-built connectors (3 phases)
 │   ├── Loco.VisualEditor/   # 🎨 React + TypeScript visual workflow builder
 │   ├── Loco.Api/            # REST API server
 │   ├── Loco.Cli/            # CLI application
-│   └── Loco.Scheduler/      # Scheduled task execution
+│   └── Loco.Data/           # Data access transaction patterns
 ├── tests/                    # Test suites
 ├── sdks/
 │   ├── python/              # Python SDK
@@ -220,11 +217,11 @@ loco/
 
 ### Authentication
 
-- **API Key**: Pass `X-Api-Key` header
 - **JWT Token**: Use `Authorization: Bearer {token}` header
-- **Basic Auth**: POST to `/api/v1/authentication/token` for JWT generation
+- **Token issuance**: POST a non-empty username/password JSON body to `/api/v1/authentication/token` in the demo build
+- `X-Api-Key` is not an authentication scheme in the current API; sending it alone returns 401 for protected endpoints
 
-Full OpenAPI documentation available at `http://localhost:5000/swagger/index.html`
+OpenAPI/Swagger is wired in the Development environment under `/docs`, but `/swagger/v1/swagger.json` currently fails document generation, so interactive API documentation is not usable today.
 
 ## Configuration
 
