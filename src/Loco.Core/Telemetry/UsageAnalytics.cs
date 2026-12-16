@@ -201,19 +201,28 @@ public sealed class UsageAnalytics : IDisposable
             var sessions = new List<UsageStatistics>();
             if (File.Exists(_analyticsFile))
             {
+                List<UsageStatistics>? existingSessions;
                 try
                 {
                     var existingJson = await File.ReadAllTextAsync(_analyticsFile, cancellationToken).ConfigureAwait(false);
-                    var existingSessions = JsonSerializer.Deserialize<List<UsageStatistics>>(existingJson);
-                    if (existingSessions != null)
-                    {
-                        sessions = existingSessions;
-                    }
+                    existingSessions = JsonSerializer.Deserialize<List<UsageStatistics>>(existingJson);
                 }
-                catch
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    // 既存ファイルの読み込みエラーは無視
+                    throw new InvalidDataException($"Failed to read or parse usage analytics file '{_analyticsFile}'.", ex);
                 }
+
+                if (existingSessions is null)
+                {
+                    throw new InvalidDataException($"Usage analytics file '{_analyticsFile}' does not contain a JSON array.");
+                }
+
+                if (existingSessions.Any(static session => session is null))
+                {
+                    throw new InvalidDataException($"Usage analytics file '{_analyticsFile}' contains a null session entry.");
+                }
+
+                sessions = existingSessions;
             }
 
             // 現在のセッションを追加
@@ -236,10 +245,6 @@ public sealed class UsageAnalytics : IDisposable
             }
 
             await File.WriteAllTextAsync(_analyticsFile, json, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            // 保存エラーは静かに無視
         }
         finally
         {

@@ -265,13 +265,13 @@ namespace Loco.Core.Tests
             // Corrupt file by writing invalid JSON
             File.WriteAllText(testFilePath, "{ corrupted json [[[");
 
-            // Act - Try to read after corruption
-            var result = async () => await store.GetRulesAsync();
+            // Act - Try to read after corruption through a store whose cache is not populated
+            var reloadedStore = new JsonFileRuleStore(testFilePath);
+            var exception = await Assert.ThrowsAsync<InvalidDataException>(() => reloadedStore.GetRulesAsync());
 
-            // Assert - Should not throw, should return empty list
-            var rules = await result();
-            Assert.NotNull(rules);
-            // File is corrupted, so should return empty or handle gracefully
+            // Assert - The failure is explicit and the corrupted file is not overwritten
+            Assert.NotNull(exception.InnerException);
+            Assert.Equal("{ corrupted json [[[", await File.ReadAllTextAsync(testFilePath));
         }
 
         [Fact]
