@@ -285,16 +285,28 @@ public sealed class ExecutionHistory : IDisposable
             return new List<HistoryEntry>();
         }
 
+        List<HistoryEntry>? entries;
         try
         {
             var json = await File.ReadAllTextAsync(_historyFile, cancellationToken).ConfigureAwait(false);
-            var entries = JsonSerializer.Deserialize<List<HistoryEntry>>(json);
-            return entries ?? new List<HistoryEntry>();
+            entries = JsonSerializer.Deserialize<List<HistoryEntry>>(json);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new List<HistoryEntry>();
+            throw new InvalidDataException($"Failed to read or parse execution history file '{_historyFile}'.", ex);
         }
+
+        if (entries is null)
+        {
+            throw new InvalidDataException($"Execution history file '{_historyFile}' does not contain a JSON array.");
+        }
+
+        if (entries.Any(static entry => entry is null))
+        {
+            throw new InvalidDataException($"Execution history file '{_historyFile}' contains a null entry.");
+        }
+
+        return entries;
     }
 
     /// <summary>
@@ -302,25 +314,18 @@ public sealed class ExecutionHistory : IDisposable
     /// </summary>
     private async Task SaveEntriesAsync(List<HistoryEntry> entries, CancellationToken cancellationToken)
     {
-        try
+        var json = JsonSerializer.Serialize(entries, new JsonSerializerOptions
         {
-            var json = JsonSerializer.Serialize(entries, new JsonSerializerOptions
-            {
-                WriteIndented = true
-            });
+            WriteIndented = true
+        });
 
-            var directory = Path.GetDirectoryName(_historyFile);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            await File.WriteAllTextAsync(_historyFile, json, cancellationToken).ConfigureAwait(false);
-        }
-        catch
+        var directory = Path.GetDirectoryName(_historyFile);
+        if (!string.IsNullOrEmpty(directory))
         {
-            // 保存エラーは静かに無視
+            Directory.CreateDirectory(directory);
         }
+
+        await File.WriteAllTextAsync(_historyFile, json, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
