@@ -52,21 +52,35 @@ namespace Loco.Core.Workflows
             if (string.IsNullOrEmpty(_persistenceFile) || !File.Exists(_persistenceFile))
                 return;
 
+            List<WorkflowStats>? statsList;
             try
             {
                 var json = File.ReadAllText(_persistenceFile);
-                var statsList = JsonSerializer.Deserialize<List<WorkflowStats>>(json);
-                if (statsList != null)
-                {
-                    foreach (var stat in statsList)
-                    {
-                        _stats[stat.WorkflowId] = stat;
-                    }
-                }
+                statsList = JsonSerializer.Deserialize<List<WorkflowStats>>(json);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Ignore errors loading stats
+                throw new InvalidDataException($"Failed to read or parse workflow statistics file '{_persistenceFile}'.", ex);
+            }
+
+            if (statsList is null)
+            {
+                throw new InvalidDataException($"Workflow statistics file '{_persistenceFile}' does not contain a JSON array.");
+            }
+
+            if (statsList.Any(static stat => stat is null))
+            {
+                throw new InvalidDataException($"Workflow statistics file '{_persistenceFile}' contains a null entry.");
+            }
+
+            if (statsList.Any(static stat => string.IsNullOrEmpty(stat.WorkflowId)))
+            {
+                throw new InvalidDataException($"Workflow statistics file '{_persistenceFile}' contains an entry with no workflow ID.");
+            }
+
+            foreach (var stat in statsList)
+            {
+                _stats[stat.WorkflowId] = stat;
             }
         }
 
@@ -75,16 +89,9 @@ namespace Loco.Core.Workflows
             if (string.IsNullOrEmpty(_persistenceFile))
                 return;
 
-            try
-            {
-                var statsList = _stats.Values.ToList();
-                var json = JsonSerializer.Serialize(statsList, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(_persistenceFile, json);
-            }
-            catch
-            {
-                // Ignore errors saving stats
-            }
+            var statsList = _stats.Values.ToList();
+            var json = JsonSerializer.Serialize(statsList, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(_persistenceFile, json);
         }
 
         public WorkflowStats? GetStats(string workflowId)
