@@ -166,12 +166,11 @@ public class SimpleDatabase
         {
             if (props.TryGetValue(kvp.Key, out var prop) && kvp.Value != null)
             {
-                try
-                {
-                    var value = Convert.ChangeType(kvp.Value, prop.PropertyType);
-                    prop.SetValue(obj, value);
-                }
-                catch { }
+                var value = SimpleValueConversion.ChangeType(
+                    kvp.Value,
+                    prop.PropertyType,
+                    $"database column '{kvp.Key}'");
+                prop.SetValue(obj, value);
             }
         }
 
@@ -226,12 +225,11 @@ public class SimpleTransaction
                 var name = reader.GetName(i);
                 if (props.TryGetValue(name, out var prop) && !reader.IsDBNull(i))
                 {
-                    try
-                    {
-                        var value = Convert.ChangeType(reader.GetValue(i), prop.PropertyType);
-                        prop.SetValue(obj, value);
-                    }
-                    catch { }
+                    var value = SimpleValueConversion.ChangeType(
+                        reader.GetValue(i),
+                        prop.PropertyType,
+                        $"database column '{name}'");
+                    prop.SetValue(obj, value);
                 }
             }
             results.Add(obj);

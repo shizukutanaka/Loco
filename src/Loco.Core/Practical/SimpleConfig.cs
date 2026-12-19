@@ -38,10 +38,10 @@ public class SimpleConfig
 
                 return (T)Convert.ChangeType(value, typeof(T));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (SimpleValueConversion.IsConversionFailure(ex))
             {
                 _logger.Warning($"Failed to convert config value {key}: {ex.Message}");
-                return defaultValue;
+                throw SimpleValueConversion.CreateException(value, typeof(T), $"configuration value '{key}'", ex);
             }
         }
 
@@ -317,12 +317,11 @@ public class TypedConfig<T> where T : class, new()
                 var value = _config.Get<object>(key);
                 if (value != null)
                 {
-                    try
-                    {
-                        var converted = Convert.ChangeType(value, prop.PropertyType);
-                        prop.SetValue(instance, converted);
-                    }
-                    catch { }
+                    var converted = SimpleValueConversion.ChangeType(
+                        value,
+                        prop.PropertyType,
+                        $"configuration property '{key}'");
+                    prop.SetValue(instance, converted);
                 }
             }
         }
