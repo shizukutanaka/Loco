@@ -23,6 +23,65 @@ public class SimpleDatabaseConversionTests
     }
 
     [Fact]
+    public async Task ExecuteScalarAsync_ReturnsDefault_WhenResultIsDbNull()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=scalar-null;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("scalar-null");
+        await db.ExecuteAsync("CREATE TABLE values_table (Value INTEGER)");
+        await db.ExecuteAsync("INSERT INTO values_table (Value) VALUES (NULL)");
+
+        var result = await db.ExecuteScalarAsync<int>("SELECT Value FROM values_table");
+
+        Assert.Equal(0, result);
+    }
+
+    [Fact]
+    public async Task ExecuteScalarAsync_ThrowsInvalidDataException_WhenValueCannotConvert()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=scalar-invalid;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("scalar-invalid");
+        await db.ExecuteAsync("CREATE TABLE values_table (Value TEXT)");
+        await db.ExecuteAsync("INSERT INTO values_table (Value) VALUES ('not-a-number')");
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            db.ExecuteScalarAsync<int>("SELECT Value FROM values_table"));
+
+        Assert.Contains("scalar result", exception.Message);
+        Assert.Contains(typeof(int).Name, exception.Message);
+    }
+
+    [Fact]
+    public async Task ExecuteScalarAsync_ReturnsValue_WhenTargetIsNullable()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=scalar-nullable;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("scalar-nullable");
+        await db.ExecuteAsync("CREATE TABLE values_table (Value INTEGER)");
+        await db.ExecuteAsync("INSERT INTO values_table (Value) VALUES (42)");
+
+        var result = await db.ExecuteScalarAsync<int?>("SELECT Value FROM values_table");
+
+        Assert.Equal(42, result);
+    }
+
+    [Fact]
+    public async Task ExecuteScalarAsync_ConvertsValidNumericValue()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=scalar-valid;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("scalar-valid");
+        await db.ExecuteAsync("CREATE TABLE values_table (Value INTEGER)");
+        await db.ExecuteAsync("INSERT INTO values_table (Value) VALUES (1)");
+        await db.ExecuteAsync("INSERT INTO values_table (Value) VALUES (2)");
+
+        var result = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM values_table");
+
+        Assert.Equal(2, result);
+    }
+
+    [Fact]
     public async Task QueryAsync_ThrowsInvalidDataException_WhenColumnValueCannotConvert()
     {
         await using var keepAlive = new SqliteConnection("Data Source=invalid-conversion;Mode=Memory;Cache=Shared");

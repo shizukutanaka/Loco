@@ -101,7 +101,15 @@ public class SimpleDatabase
         AddParameters(cmd, parameters);
 
         var result = await cmd.ExecuteScalarAsync();
-        return result != null ? (T)Convert.ChangeType(result, typeof(T)) : default;
+        if (result == null || result is DBNull)
+        {
+            return default;
+        }
+
+        var targetType = typeof(T);
+        var conversionType = Nullable.GetUnderlyingType(targetType) ?? targetType;
+        var converted = SimpleValueConversion.ChangeType(result, conversionType, "scalar result");
+        return (T)converted;
     }
 
     // Transaction support
