@@ -36,12 +36,14 @@ public class SimpleConfig
                     return ConvertFromString<T>(strValue);
                 }
 
-                return (T)Convert.ChangeType(value, typeof(T));
+                var conversionType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+                return (T)Convert.ChangeType(value, conversionType);
             }
             catch (Exception ex) when (SimpleValueConversion.IsConversionFailure(ex))
             {
                 _logger.Warning($"Failed to convert config value {key}: {ex.Message}");
-                throw SimpleValueConversion.CreateException(value, typeof(T), $"configuration value '{key}'", ex);
+                var conversionType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+                throw SimpleValueConversion.CreateException(value, conversionType, $"configuration value '{key}'", ex);
             }
         }
 
@@ -198,7 +200,7 @@ public class SimpleConfig
 
     private T ConvertFromString<T>(string value)
     {
-        var type = typeof(T);
+        var type = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
 
         if (type == typeof(bool))
             return (T)(object)bool.Parse(value);

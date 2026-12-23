@@ -82,6 +82,57 @@ public class SimpleDatabaseConversionTests
     }
 
     [Fact]
+    public async Task QueryAsync_ReturnsNullableProperty_WhenValueIsValid()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=nullable-query-conversion;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("nullable-query-conversion");
+        await db.ExecuteAsync("CREATE TABLE users (Id INTEGER, Score INTEGER)");
+        await db.ExecuteAsync("INSERT INTO users (Id, Score) VALUES (1, 42)");
+
+        var users = await db.QueryAsync<TestNullableUser>("SELECT Id, Score FROM users");
+
+        var user = Assert.Single(users);
+        Assert.Equal(42, user.Score);
+    }
+
+    [Fact]
+    public async Task TransactionQueryAsync_ReturnsNullableProperty_WhenValueIsValid()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=nullable-transaction-conversion;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("nullable-transaction-conversion");
+        await db.ExecuteAsync("CREATE TABLE users (Id INTEGER, Score INTEGER)");
+        await db.ExecuteAsync("INSERT INTO users (Id, Score) VALUES (1, 42)");
+
+        var score = await db.TransactionAsync(async tx =>
+        {
+            var users = await tx.QueryAsync<TestNullableUser>("SELECT Id, Score FROM users");
+            return users.Single().Score;
+        });
+
+        Assert.Equal(42, score);
+    }
+
+    [Fact]
+    public async Task QueryAsync_ThrowsInvalidDataException_WhenNullableColumnValueCannotConvert()
+    {
+        await using var keepAlive = new SqliteConnection("Data Source=invalid-nullable-query-conversion;Mode=Memory;Cache=Shared");
+        await keepAlive.OpenAsync();
+        var db = CreateDatabase("invalid-nullable-query-conversion");
+        await db.ExecuteAsync("CREATE TABLE users (Id INTEGER, Score TEXT)");
+        await db.ExecuteAsync("INSERT INTO users (Id, Score) VALUES (1, 'not-a-number')");
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            db.QueryAsync<TestNullableUser>("SELECT Id, Score FROM users"));
+
+        Assert.Contains("Score", exception.Message);
+        Assert.Contains("Failed to convert", exception.Message);
+        Assert.Contains(typeof(int).Name, exception.Message);
+        Assert.IsType<FormatException>(exception.InnerException);
+    }
+
+    [Fact]
     public async Task QueryAsync_ThrowsInvalidDataException_WhenColumnValueCannotConvert()
     {
         await using var keepAlive = new SqliteConnection("Data Source=invalid-conversion;Mode=Memory;Cache=Shared");
@@ -126,5 +177,11 @@ public class SimpleDatabaseConversionTests
     {
         public int Id { get; set; }
         public string Name { get; set; } = "";
+    }
+
+    private sealed class TestNullableUser
+    {
+        public int Id { get; set; }
+        public int? Score { get; set; }
     }
 }
