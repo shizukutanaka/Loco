@@ -39,6 +39,65 @@ public class SimpleConfigConversionTests
     }
 
     [Fact]
+    public void Get_ReturnsNullableValue_WhenStringValueIsValid()
+    {
+        var config = new SimpleConfig();
+        config.Set("OptionalPort", "8080");
+
+        var result = config.Get<int?>("OptionalPort");
+
+        Assert.Equal(8080, result);
+    }
+
+    [Fact]
+    public void Get_ReturnsNullableValue_WhenLongValueIsValid()
+    {
+        var config = new SimpleConfig();
+        config.Set("OptionalPort", 8080L);
+
+        var result = config.Get<int?>("OptionalPort");
+
+        Assert.Equal(8080, result);
+    }
+
+    [Fact]
+    public void Get_ReturnsConvertedValue_WhenLongValueTargetsNonNullableInt()
+    {
+        var config = new SimpleConfig();
+        config.Set("Port", 8080L);
+
+        var result = config.Get<int>("Port", 1234);
+
+        Assert.Equal(8080, result);
+    }
+
+    [Fact]
+    public void Get_ThrowsInvalidDataException_WhenNullableStringValueCannotConvert()
+    {
+        var config = new SimpleConfig();
+        config.Set("OptionalPort", "not-a-number");
+
+        var exception = Assert.Throws<InvalidDataException>(() => config.Get<int?>("OptionalPort"));
+
+        Assert.Contains("OptionalPort", exception.Message);
+        Assert.Contains("Failed to convert", exception.Message);
+        Assert.Contains(typeof(int).Name, exception.Message);
+        Assert.IsType<FormatException>(exception.InnerException);
+    }
+
+    [Fact]
+    public void TypedConfigGet_ReturnsNullableProperty_WhenValueIsValid()
+    {
+        var config = new SimpleConfig();
+        config.Set("OptionalPort", 8080);
+        var typedConfig = new TypedConfig<TestNullableAppConfig>(config);
+
+        var result = typedConfig.Get();
+
+        Assert.Equal(8080, result.OptionalPort);
+    }
+
+    [Fact]
     public void TypedConfigGet_ReturnsPopulatedObject_WhenValuesAreValid()
     {
         var config = new SimpleConfig();
@@ -69,5 +128,10 @@ public class SimpleConfigConversionTests
     {
         public string AppName { get; set; } = "";
         public int Port { get; set; }
+    }
+
+    private sealed class TestNullableAppConfig
+    {
+        public int? OptionalPort { get; set; }
     }
 }

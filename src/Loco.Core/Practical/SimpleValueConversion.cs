@@ -4,13 +4,15 @@ internal static class SimpleValueConversion
 {
     public static object ChangeType(object value, Type targetType, string description)
     {
+        var conversionType = Nullable.GetUnderlyingType(targetType) ?? targetType;
+
         try
         {
-            return Convert.ChangeType(value, targetType);
+            return Convert.ChangeType(value, conversionType);
         }
         catch (Exception ex) when (IsConversionFailure(ex))
         {
-            throw CreateException(value, targetType, description, ex);
+            throw CreateException(value, conversionType, description, ex);
         }
     }
 
