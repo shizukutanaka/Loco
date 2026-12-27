@@ -8,8 +8,10 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Moq;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1558,17 +1560,25 @@ namespace Loco.Api.Tests
             // method that does not exist on the interface (the whole Api test
             // project failed to compile because of it). The real execution
             // entry point is ExecuteFlowAsync, which ExecuteWorkflow now calls.
-            var workflowId = "workflow-1";
+            var workflowId = $"workflow-{Guid.NewGuid()}";
             _mockEngine.Setup(x => x.ExecuteFlowAsync(It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new InvalidOperationException("Test error"));
 
-            // Act & Assert - Exception should propagate in synchronous mode
-            // (background mode records the failure instead; see the async
-            // regression tests in the Execute Workflow region).
+            // Act & Assert - Exception should propagate in synchronous mode,
+            // but the execution record must still reach its terminal Failed
+            // state instead of remaining Running after the attempt is over.
             var request = new ExecuteWorkflowRequest { AsyncExecution = false };
             await Assert.ThrowsAsync<InvalidOperationException>(
                 () => _controller.ExecuteWorkflow(workflowId, request)
             );
+
+            var executionsField = typeof(WorkflowsController).GetField("Executions", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(executionsField);
+            var executions = Assert.IsType<ConcurrentDictionary<string, ExecutionStatusDto>>(executionsField!.GetValue(null));
+            var recorded = Assert.Single(executions.Values, execution => execution.WorkflowId == workflowId);
+            Assert.Equal("Failed", recorded.Status);
+            Assert.Equal(100, recorded.Progress);
+            Assert.NotNull(recorded.CompletedAt);
         }
 
         [Fact]

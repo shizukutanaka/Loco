@@ -366,7 +366,20 @@ public class WorkflowsController : ControllerBase
                 return Accepted($"/api/v1/workflows/{id}/executions/{executionId}", accepted);
             }
 
-            var succeeded = await _engine.ExecuteFlowAsync(id, parameters, HttpContext?.RequestAborted ?? CancellationToken.None);
+            bool succeeded;
+            try
+            {
+                succeeded = await _engine.ExecuteFlowAsync(id, parameters, HttpContext?.RequestAborted ?? CancellationToken.None);
+            }
+            catch
+            {
+                executionStatus.Status = "Failed";
+                executionStatus.CompletedAt = DateTime.UtcNow;
+                executionStatus.Progress = 100;
+                Executions[executionId] = executionStatus;
+                throw;
+            }
+
             var completedAt = DateTime.UtcNow;
             var status = succeeded ? "Completed" : "Failed";
 
